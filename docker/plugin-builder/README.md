@@ -17,6 +17,6 @@ docker build -f senspace/docker/plugin-builder/Dockerfile -t senspace/plugin-bui
 
 `display-prebuilder.mjs` 不纳入 Git。需要本地运行工具时，在前端目录执行 `yarn prepare:display-prebuilder`；本地文件无需复制进镜像构建上下文。
 
-它是后端插件发布使用的共享预构建工具，封装插件 SDK、Three.js、TypeScript 静态解析及 CPU 几何编译能力。`build-plugin.mjs` 使用它识别插件静态预构建入口，执行 `prebuild()`，生成显示几何包、首显入口和压缩副本，再写入该插件版本的发布目录与清单。没有静态预构建入口的插件只正常打包，不执行入口模块。
+它是后端插件发布使用的共享预构建工具，封装插件 SDK、Three.js、TypeScript 静态解析及 CPU 几何编译能力。`build-plugin.mjs` 仅构建 `resources-v1` 插件包（缺少 `runtime: "resources-v1"` 或 `resourceProgram.entry` 的包直接以 `UNSUPPORTED_RUNTIME` 拒绝），自动 external 宿主 Worker 注入的 `three`、`three-mesh-bvh`、`@senspace/plugin-framework/resources`（含 `resources/kit`、`resources/media-kit`、`resources/spatial/*`）、`spaceAnchor`、`spatialProfile` 与 `spatialProfileSnapshot`；对声明了静态 `prebuild()` 的双入口插件，使用 `display-prebuilder.mjs` 生成显示几何包、首显入口和压缩副本，再写入该插件版本的发布目录与清单。没有静态预构建入口的单入口插件只正常打包，不执行入口模块。
 
 它不收集所有插件的实现或模型数据，新增插件通常不会使这个文件变大；增加的是该插件自己的代码包与显示资源。工具的体积主要来自 TypeScript 解析器、Three.js 及共享框架代码，只有共享 SDK、预构建逻辑或打包依赖发生变化时，体积才可能变化。

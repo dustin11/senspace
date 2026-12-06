@@ -8,7 +8,7 @@ ARG NPM_REGISTRY=https://registry.npmmirror.com
 WORKDIR /workspace/senspace-web
 COPY senspace-web/package.json senspace-web/yarn.lock ./
 # 只安装生成工具需要的依赖；Vite 提供前端锁定的 esbuild 工具链。
-RUN node -e "const fs=require('fs'); const pkg=require('./package.json'); const names=['vite','typescript','three','meshoptimizer']; const dependencies={}; for (const name of names) dependencies[name]=(pkg.dependencies&&pkg.dependencies[name])||pkg.devDependencies[name]; fs.writeFileSync('package.json', JSON.stringify({private:true,scripts:{'prepare:display-prebuilder':pkg.scripts['prepare:display-prebuilder']},dependencies}, null, 2) + '\\n');" \
+RUN node -e "const fs=require('fs'); const pkg=require('./package.json'); const names=['vite','typescript','three','three-mesh-bvh','meshoptimizer']; const dependencies={}; for (const name of names) dependencies[name]=(pkg.dependencies&&pkg.dependencies[name])||pkg.devDependencies[name]; fs.writeFileSync('package.json', JSON.stringify({private:true,scripts:{'prepare:display-prebuilder':pkg.scripts['prepare:display-prebuilder']},dependencies}, null, 2) + '\\n');" \
     && sed -i "s#https://registry.npmjs.org#${NPM_REGISTRY}#g; s#https://registry.yarnpkg.com#${NPM_REGISTRY}#g" yarn.lock \
     && yarn config set registry "${NPM_REGISTRY}" \
     && yarn install --frozen-lockfile --ignore-scripts --non-interactive --network-timeout 600000 --network-concurrency 4

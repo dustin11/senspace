@@ -4,13 +4,6 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 
-const externalDependencies = [
-  'three',
-  '@senspace/plugin-core',
-  '@senspace/plugin-framework',
-  '@senspace/plugin-workbench',
-];
-
 const resourceWorkerExternalModules = [
   'three',
   'three-mesh-bvh',
@@ -33,13 +26,6 @@ const validResourcePermissions = new Set([
   'assets',
   'media',
 ]);
-
-const externalModuleMap = {
-  three: '/plugin-host/three.module.js',
-  '@senspace/plugin-core': '/plugin-host/plugin-core.js',
-  '@senspace/plugin-framework': '/plugin-host/plugin-framework.js',
-  '@senspace/plugin-workbench': '/plugin-host/plugin-workbench.js',
-};
 
 const sandboxEntry = 'runtime/sandbox-entry.js';
 
@@ -129,11 +115,6 @@ function normalizeDependencyName(specifier) {
   if (!normalized) {
     return '';
   }
-  for (const [dependencyName, externalPath] of Object.entries(externalModuleMap)) {
-    if (normalized === externalPath) {
-      return dependencyName;
-    }
-  }
   if (normalized.startsWith('@')) {
     const parts = normalized.split('/');
     return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : normalized;
@@ -149,79 +130,6 @@ function extractNodeModulesDependency(inputPath) {
     return '';
   }
   return normalizeDependencyName(normalized.slice(index + marker.length));
-}
-
-function createFactoryWrapper({ entryImportPath, pluginId }) {
-  return `
-import PluginEntry from ${JSON.stringify(entryImportPath)};
-
-const defaultPluginId = ${JSON.stringify(pluginId)};
-
-function normalizeFactory(entry) {
-  const candidate =
-    entry && typeof entry === 'object' && 'default' in entry
-      ? entry.default
-      : entry;
-
-  if (
-    candidate &&
-    typeof candidate === 'object' &&
-    typeof candidate.lazyCreate === 'function'
-  ) {
-    return {
-      pluginId: candidate.pluginId || defaultPluginId,
-      lazyCreate(context, options) {
-        return candidate.lazyCreate(context, options);
-      },
-      getPluginOptionsDefinition() {
-        if (typeof candidate.getPluginOptionsDefinition !== 'function') {
-          return null;
-        }
-        return candidate.getPluginOptionsDefinition();
-      },
-    };
-  }
-
-  if (typeof candidate === 'function') {
-    if (typeof candidate.lazyCreate === 'function') {
-      return {
-        pluginId: candidate.pluginId || defaultPluginId,
-        lazyCreate(context, options) {
-          return candidate.lazyCreate(context, options);
-        },
-        getPluginOptionsDefinition() {
-          if (typeof candidate.getPluginOptionsDefinition !== 'function') {
-            return null;
-          }
-          return candidate.getPluginOptionsDefinition();
-        },
-      };
-    }
-
-    return {
-      pluginId: defaultPluginId,
-      async lazyCreate(context, options) {
-        return new candidate(context, options);
-      },
-      getPluginOptionsDefinition() {
-        if (typeof candidate.getPluginOptionsDefinition !== 'function') {
-          return null;
-        }
-        return candidate.getPluginOptionsDefinition();
-      },
-    };
-  }
-
-  throw new Error(
-    'plugin entry must export a plugin class or plugin factory as its default export'
-  );
-}
-
-const pluginFactory = normalizeFactory(PluginEntry);
-
-export const pluginId = pluginFactory.pluginId;
-export default pluginFactory;
-`;
 }
 
 function collectRuntimeDependencies(metafile) {
@@ -257,37 +165,6 @@ function collectRuntimeDependencies(metafile) {
   };
 }
 
-// 创建浏览器直载产物的 external 映射，保留旧入口过渡兼容。
-function createDirectRuntimeExternalPlugin() {
-  return {
-    name: 'senspace-plugin-direct-externals',
-    setup(pluginBuild) {
-      for (const [dependencyName, externalPath] of Object.entries(
-        externalModuleMap
-      )) {
-        pluginBuild.onResolve(
-          {
-            filter: new RegExp(
-              `^${dependencyName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`
-            ),
-          },
-          () => ({
-            path: externalPath,
-            external: true,
-          })
-        );
-      }
-      pluginBuild.onResolve(
-        { filter: /^(three-mesh-bvh|@senspace\/plugin-framework\/.+)$/ },
-        (args) => ({
-          path: args.path,
-          external: true,
-        })
-      );
-    },
-  };
-}
-
 // 创建 resources-v1 独立 SES Worker 产物的 external 映射，仅外部化 Worker 实际注入的模块。
 function createResourceProgramExternalPlugin() {
   const exactSet = new Set(resourceWorkerExternalModules);
@@ -303,51 +180,6 @@ function createResourceProgramExternalPlugin() {
         }
         return undefined;
       });
-    },
-  };
-}
-
-function createSandboxRuntimeAliasPlugin() {
-  return {
-    name: 'senspace-plugin-sandbox-alias',
-    setup(pluginBuild) {
-      for (const [dependencyName, externalPath] of Object.entries(
-        externalModuleMap
-      )) {
-        pluginBuild.onResolve(
-          {
-            filter: new RegExp(
-              `^${dependencyName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`
-            ),
-          },
-          () => ({
-            path: externalPath,
-            external: true,
-          })
-        );
-      }
-    },
-  };
-}
-
-// 创建沙箱产物的 external 映射，让 Worker 内的受控 require 接管平台模块。
-function createSandboxRuntimeExternalPlugin() {
-  return {
-    name: 'senspace-plugin-sandbox-externals',
-    setup(pluginBuild) {
-      for (const dependencyName of externalDependencies) {
-        pluginBuild.onResolve(
-          {
-            filter: new RegExp(
-              `^${dependencyName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`
-            ),
-          },
-          () => ({
-            path: dependencyName,
-            external: true,
-          })
-        );
-      }
     },
   };
 }
@@ -452,7 +284,19 @@ async function loadStaticEntryExport(sdk, helper, entry, exportName, outDir) {
     '@senspace/plugin-core': 'pluginCore',
     '@senspace/plugin-workbench': 'pluginWorkbench',
     '@senspace/plugin-framework/sandbox': 'pluginSandbox',
+    '@senspace/plugin-framework/resources': 'pluginResources',
+    '@senspace/plugin-framework/resources/kit': 'pluginResourcesKit',
+    '@senspace/plugin-framework/resources/media-kit': 'pluginResourcesMediaKit',
+    '@senspace/plugin-framework/resources/programHelpers': 'pluginResourcesProgramHelpers',
   };
+  const frameworkRootSubpaths = new Set([
+    '@senspace/plugin-framework',
+    '@senspace/plugin-framework/spaceAnchor',
+    '@senspace/plugin-framework/spatialProfile',
+    '@senspace/plugin-framework/spatialProfileSnapshot',
+    '@senspace/plugin-framework/utils/math/motionMath',
+    '@senspace/plugin-framework/utils/objectTree/findDescendantByName',
+  ]);
   const temporary = await fs.mkdtemp(path.join(outDir, '.display-build-'));
   try {
     const modulePath = path.join(temporary, 'entry.mjs');
@@ -470,8 +314,16 @@ async function loadStaticEntryExport(sdk, helper, entry, exportName, outDir) {
       plugins: [{
         name: 'display-builder-sdk',
         setup(builder) {
-          builder.onResolve({ filter: /^@senspace\/plugin-framework$/ }, () => ({ path: helper, external: true }));
-          builder.onResolve({ filter: /^(three|@senspace\/plugin-(core|workbench|framework\/sandbox))$/ }, args => ({
+          builder.onResolve({ filter: /^@senspace\/plugin-framework(\/.*)?$/ }, args => {
+            if (Object.prototype.hasOwnProperty.call(sdkNamespaces, args.path)) {
+              return { path: args.path, namespace: 'display-sdk' };
+            }
+            if (frameworkRootSubpaths.has(args.path)) {
+              return { path: helper, external: true };
+            }
+            return undefined;
+          });
+          builder.onResolve({ filter: /^(three|@senspace\/plugin-(core|workbench))$/ }, args => ({
             path: args.path, namespace: 'display-sdk',
           }));
           builder.onResolve({ filter: /.*/, namespace: 'display-sdk' }, args =>
@@ -568,17 +420,18 @@ async function main() {
     throw new Error(`entry file not found: ${entry}`);
   }
   const resourceConfig = resolveResourceManifest(manifest, entry);
-  const resourceEntryFile = resourceConfig
-    ? resolveContainedSourceFile(srcDir, resourceConfig.sourceEntry, 'resourceProgram.entry')
-    : null;
-  if (resourceEntryFile && !(await fileExists(resourceEntryFile))) {
+  if (!resourceConfig) {
+    throw new Error(`UNSUPPORTED_RUNTIME: 插件 ${pluginId} 缺少 resources-v1 清单，已停止支持旧沙箱构建`);
+  }
+  const resourceEntryFile = resolveContainedSourceFile(
+    srcDir,
+    resourceConfig.sourceEntry,
+    'resourceProgram.entry',
+  );
+  if (!(await fileExists(resourceEntryFile))) {
     throw new Error(`resourceProgram entry file not found: ${resourceConfig.sourceEntry}`);
   }
   const staticAssets = await collectPluginStaticAssets(srcDir);
-  const entryImportPath = (() => {
-    const relativePath = toPosixPath(path.relative(srcDir, entryFile));
-    return relativePath.startsWith('.') ? relativePath : `./${relativePath}`;
-  })();
 
   await fs.mkdir(path.join(outDir, 'runtime'), { recursive: true });
   await fs.copyFile(
@@ -592,66 +445,19 @@ async function main() {
     );
   });
 
-  await build({
-    plugins: [createDirectRuntimeExternalPlugin()],
-    stdin: {
-      contents: createFactoryWrapper({
-        entryImportPath,
-        pluginId,
-      }),
-      resolveDir: srcDir,
-      sourcefile: '__factory_entry__.ts',
-      loader: 'ts',
-    },
-    outdir: path.join(outDir, 'runtime'),
-    entryNames: 'index',
+  const sandboxBuildResult = await build({
+    entryPoints: [resourceEntryFile],
+    plugins: [createResourceProgramExternalPlugin()],
+    outfile: path.join(outDir, sandboxEntry),
     bundle: true,
-    format: 'esm',
+    format: 'cjs',
     platform: 'browser',
     target: ['es2022'],
-    sourcemap: true,
-    splitting: true,
+    sourcemap: false,
+    splitting: false,
     metafile: true,
-    chunkNames: 'chunks/[name]-[hash]',
     assetNames: 'assets/[name]-[hash]',
   });
-
-  const sandboxBuildResult = resourceConfig
-    ? await build({
-        entryPoints: [resourceEntryFile],
-        plugins: [createResourceProgramExternalPlugin()],
-        outfile: path.join(outDir, sandboxEntry),
-        bundle: true,
-        format: 'cjs',
-        platform: 'browser',
-        target: ['es2022'],
-        sourcemap: false,
-        splitting: false,
-        metafile: true,
-        assetNames: 'assets/[name]-[hash]',
-      })
-    : await build({
-        external: externalDependencies,
-        plugins: [createSandboxRuntimeAliasPlugin(), createSandboxRuntimeExternalPlugin()],
-        stdin: {
-          contents: createFactoryWrapper({
-            entryImportPath,
-            pluginId,
-          }),
-          resolveDir: srcDir,
-          sourcefile: '__sandbox_entry__.ts',
-          loader: 'ts',
-        },
-        outfile: path.join(outDir, sandboxEntry),
-        bundle: true,
-        format: 'cjs',
-        platform: 'browser',
-        target: ['es2022'],
-        sourcemap: false,
-        splitting: false,
-        metafile: true,
-        assetNames: 'assets/[name]-[hash]',
-      });
 
   const runtimeEntryPath = path.join(outDir, sandboxEntry);
   const runtimeEntry = await fs.readFile(runtimeEntryPath);
@@ -669,15 +475,11 @@ async function main() {
     bundleHash,
     integrity,
     sandboxEntry,
-    ...(resourceConfig
-      ? {
-          runtime: 'resources-v1',
-          resourceProgram: {
-            entry: sandboxEntry,
-            permissions: resourceConfig.permissions,
-          },
-        }
-      : {}),
+    runtime: 'resources-v1',
+    resourceProgram: {
+      entry: sandboxEntry,
+      permissions: resourceConfig.permissions,
+    },
     staticAssets,
     ...optionsMeta,
     ...display,

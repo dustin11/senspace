@@ -51,20 +51,22 @@ var fenceModelIds = map[string]struct{}{
 	"highway-guardrail": {},
 	"arrow-barrier":     {},
 	"park-railing":      {},
+	"timber-rail":       {},
 	"brick-wall":        {},
 }
 
 // roadAnchor 保存节点相对活动面、连接口或稳定标架的位置。
 type roadAnchor struct {
-	Kind         string    `json:"kind"`
-	SurfaceId    string    `json:"surfaceId,omitempty"`
-	RegionId     string    `json:"regionId,omitempty"`
-	SurfacePoint []float64 `json:"surfacePoint,omitempty"`
-	NormalOffset float64   `json:"normalOffset,omitempty"`
-	ConnectorId  string    `json:"connectorId,omitempty"`
-	Side         string    `json:"side,omitempty"`
-	FrameId      string    `json:"frameId,omitempty"`
-	LocalPoint   []float64 `json:"localPoint,omitempty"`
+	Kind            string    `json:"kind"`
+	SurfaceId       string    `json:"surfaceId,omitempty"`
+	RegionId        string    `json:"regionId,omitempty"`
+	SurfacePoint    []float64 `json:"surfacePoint,omitempty"`
+	HeightReference string    `json:"heightReference,omitempty"`
+	NormalOffset    float64   `json:"normalOffset,omitempty"`
+	ConnectorId     string    `json:"connectorId,omitempty"`
+	Side            string    `json:"side,omitempty"`
+	FrameId         string    `json:"frameId,omitempty"`
+	LocalPoint      []float64 `json:"localPoint,omitempty"`
 }
 
 // roadNode 保存道路拓扑节点和曲线切线。
@@ -452,18 +454,21 @@ func validateAnchor(anchor roadAnchor) error {
 			anchor.FrameId != "" || len(anchor.LocalPoint) != 0 {
 			return bizerr.Parameter("道路表面锚点无效")
 		}
+		if anchor.HeightReference != "" && (anchor.HeightReference != "platform" || anchor.RegionId == "") {
+			return bizerr.Parameter("道路高度参照无效")
+		}
 		if anchor.RegionId != "" && !validReference(anchor.RegionId) {
 			return bizerr.Parameter("道路表面分区无效")
 		}
 	case "connector":
-		if !validReference(anchor.ConnectorId) ||
+		if anchor.HeightReference != "" || !validReference(anchor.ConnectorId) ||
 			(anchor.Side != "" && anchor.Side != "inside" && anchor.Side != "outside") ||
 			anchor.SurfaceId != "" || anchor.RegionId != "" || len(anchor.SurfacePoint) != 0 ||
 			anchor.FrameId != "" || len(anchor.LocalPoint) != 0 {
 			return bizerr.Parameter("道路连接口锚点无效")
 		}
 	case "frame":
-		if !validReference(anchor.FrameId) || !validVector(anchor.LocalPoint) ||
+		if anchor.HeightReference != "" || !validReference(anchor.FrameId) || !validVector(anchor.LocalPoint) ||
 			anchor.SurfaceId != "" || anchor.RegionId != "" || len(anchor.SurfacePoint) != 0 ||
 			anchor.ConnectorId != "" || anchor.Side != "" {
 			return bizerr.Parameter("道路标架锚点无效")

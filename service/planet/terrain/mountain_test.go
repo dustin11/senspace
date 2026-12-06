@@ -12,8 +12,9 @@ import (
 
 // 山体参数必须完整往返；非法高度、节点和重复身份不能发布。
 func TestEditableMountainState(t *testing.T) {
-	mountain := terrainMountain{Id: "mountain", Version: 1, Center: []float64{0, 0}, Height: 8, Radius: 8, Seed: 1867, Sediment: 1, Grass: 1, Gravel: .4, Erosion: 1,
-		Branches: []terrainMountainBranch{{Id: "ridge", InnerSteepness: .8, Points: []terrainMountainNode{{Id: "root", X: .2, Z: 0, Height: .6, Width: .35}, {Id: "tip", X: 1, Z: .5, Height: .7, Width: .3}}}}}
+	mountain := terrainMountain{Id: "mountain", Version: 1, Center: []float64{0, 0}, Height: 32, Radius: 8, Seed: 1867, Sediment: 1, Grass: 1, Gravel: .4, Erosion: 1, Texture: "marble",
+		FootprintScales: []float64{1.55, 1, .5, 1, 1, 1, 1, .87},
+		Branches:        []terrainMountainBranch{{Id: "ridge", InnerSteepness: .8, Points: []terrainMountainNode{{Id: "root", X: .2, Z: 0, Height: .6, Width: .35}, {Id: "tip", X: 1, Z: .5, Height: .7, Width: .3}}}}}
 	data, err := json.Marshal(mountain)
 	if err != nil {
 		t.Fatal(err)
@@ -26,7 +27,17 @@ func TestEditableMountainState(t *testing.T) {
 	if !strings.Contains(string(normalized), string(data)) {
 		t.Fatalf("山地参数丢失: %s", normalized)
 	}
-	for _, height := range []float64{math.NaN(), math.Inf(1), 21, -1} {
+	if _, err := validateState(normalized); err != nil {
+		t.Fatalf("无法读取已保存的山体纹理: %v", err)
+	}
+	for _, scales := range [][]float64{{}, {1}, {1.56, 1, 1, 1, 1, 1, 1, 1}, {1, 1, 1, 1, 1, 1, 1, .49}} {
+		invalid := mountain
+		invalid.FootprintScales = scales
+		if validateTerrainMountains([]terrainMountain{invalid}) == nil {
+			t.Fatalf("接受了无效的山脚轮廓: %v", scales)
+		}
+	}
+	for _, height := range []float64{math.NaN(), math.Inf(1), 1000.01, -1} {
 		invalid := mountain
 		invalid.Height = height
 		if validateTerrainMountains([]terrainMountain{invalid}) == nil {
@@ -39,6 +50,29 @@ func TestEditableMountainState(t *testing.T) {
 	mountain.Branches[0].Points[1].X = 4
 	if validateTerrainMountains([]terrainMountain{mountain}) == nil {
 		t.Fatal("接受越界山脊")
+	}
+	styled := terrainMountain{Id: "snow", Version: 1, Center: []float64{0, 0}, Height: .72, Radius: .5, Seed: 1867,
+		Sediment: 1, Grass: 1, Gravel: .4, Erosion: 1, Material: "blue-snow", Profile: "alpine", Branches: []terrainMountainBranch{}}
+	if err := validateTerrainMountains([]terrainMountain{styled}); err != nil {
+		t.Fatalf("合法雪峰参数被拒绝: %v", err)
+	}
+	styled.Texture = "alpine-rock"
+	if err := validateTerrainMountains([]terrainMountain{styled}); err != nil {
+		t.Fatalf("雪峰无法使用青石纹理: %v", err)
+	}
+	styled.Texture = "unknown"
+	if validateTerrainMountains([]terrainMountain{styled}) == nil {
+		t.Fatal("接受非法山体纹理")
+	}
+	styled.Texture = ""
+	styled.Material = "unknown"
+	if validateTerrainMountains([]terrainMountain{styled}) == nil {
+		t.Fatal("接受非法山体材质")
+	}
+	styled.Material = "blue-snow"
+	styled.Profile = "unknown"
+	if validateTerrainMountains([]terrainMountain{styled}) == nil {
+		t.Fatal("接受非法山峰形态")
 	}
 }
 

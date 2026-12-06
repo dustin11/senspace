@@ -152,6 +152,27 @@ func TestShapeSamplingAndMiddleSegments(t *testing.T) {
 	}
 }
 
+// 场景和收藏预制体都经过真实存档编解码，遮蔽值在两次保存之间保持一致。
+func TestShapeUVOcclusionRoundTrip(t *testing.T) {
+	const grid = `[[0,255],[55,128]]`
+	const shape = `{"version":1,"parameters":{"arc":360,"sides":16},"profile":[[0,0],[1,0],[0,1]],"uvOcclusion":GRID,"style":{"color":"#ffffff","roughness":0.4,"metalness":0.7,"opacity":1,"emissive":"#000000"}}`
+	const part = `"presetId":"shape-lathe","variantSeed":0,"transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]},"shape":` + shape
+	const state = `{"platforms":[],"objects":[{"id":"ring","kind":"object",` + part + `}],"prefabs":[{"id":"prefab","kind":"prefab","name":"金环","parts":[{` + part + `}],"vegetationPatches":[],"vegetationCoverageLayers":[]}]}`
+	normalized := json.RawMessage(strings.ReplaceAll(state, "GRID", grid))
+	for i := 0; i < 2; i++ {
+		var err error
+		normalized, err = validateState(normalized)
+		if err != nil || strings.Count(string(normalized), `"uvOcclusion":`+grid) != 2 {
+			t.Fatalf("遮蔽未在两种源中保留: %v", err)
+		}
+	}
+	for _, invalid := range []string{`[]`, `[[0,1],[1]]`, `[[0,1],[1,-1]]`, `[[0,1],[1,256]]`, `[[0,1],[1,0.5]]`} {
+		if _, err := validateState(json.RawMessage(strings.ReplaceAll(state, "GRID", invalid))); err == nil {
+			t.Fatalf("非法 UV 遮蔽通过校验: %s", invalid)
+		}
+	}
+}
+
 // 网格校验阻止越界索引；轮廓点数量和数值受预算限制。
 func TestShapeMeshAndBudget(t *testing.T) {
 	valid := &terrainShapeMesh{Positions: []float64{0, 0, 0, 1, 0, 0, 0, 1, 0}, Indices: []int{0, 1, 2}}
@@ -326,5 +347,22 @@ func TestTerrainPrimitiveVariantsRoundTrip(t *testing.T) {
 	loft.LoftPoints[1] = append(loft.LoftPoints[1], []float64{2, 1, 0})
 	if validateTerrainShape("shape-loft", &loft) == nil {
 		t.Fatal("逐点放样各层点数不等通过校验")
+	}
+}
+
+// 独立悬挂和转轮使用非竖直轴，发布往返必须保留交互标志及当前角度。
+func TestInteractiveShapeHinge(t *testing.T) {
+	raw := `{"platforms":[],"objects":[{"id":"sign","kind":"object","presetId":"shape-box","variantSeed":0,"transform":{"position":[0,1,0],"rotation":[0,0,0],"scale":[1,1,1]},"shape":{"version":1,"name":"悬挂招牌","parameters":{"width":0.7,"height":0.4,"depth":0.1,"bevel":0,"smooth":1},"style":{"color":"#446655","emissive":"#000000","roughness":0.7,"metalness":0,"opacity":1},"rig":{"id":"joint","kind":"hinge","interactive":true,"pivot":[0,0.47,0],"axis":[0,0,1],"min":0,"max":28,"value":17,"keys":[]}}}]}`
+	saved, err := validateState(json.RawMessage(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(saved), `"interactive":true`) || !strings.Contains(string(saved), `"value":17`) {
+		t.Fatalf("交互姿态在保存时丢失")
+	}
+	for _, change := range []string{`"kind":"fixed"`, `"kind":"slider"`, `"kind":"hinge","parent":"other"`} {
+		if _, err := validateState(json.RawMessage(strings.Replace(raw, `"kind":"hinge"`, change, 1))); err == nil {
+			t.Fatalf("子部件或非铰链不应独立接管交互: %s", change)
+		}
 	}
 }

@@ -16,15 +16,17 @@ type terrainShapeModifier struct {
 
 // 参数化形状记录。
 type terrainShapeRig struct {
-	ID     string                 `json:"id"`
-	Parent string                 `json:"parent,omitempty"`
-	Kind   string                 `json:"kind"`
-	Pivot  []float64              `json:"pivot"`
-	Axis   []float64              `json:"axis"`
-	Min    float64                `json:"min"`
-	Max    float64                `json:"max"`
-	Value  float64                `json:"value"`
-	Keys   []terrainShapeKeyframe `json:"keys"`
+	// 显式启用世界里的任意轴独立铰链。
+	Interactive *bool                  `json:"interactive,omitempty"`
+	ID          string                 `json:"id"`
+	Parent      string                 `json:"parent,omitempty"`
+	Kind        string                 `json:"kind"`
+	Pivot       []float64              `json:"pivot"`
+	Axis        []float64              `json:"axis"`
+	Min         float64                `json:"min"`
+	Max         float64                `json:"max"`
+	Value       float64                `json:"value"`
+	Keys        []terrainShapeKeyframe `json:"keys"`
 }
 type terrainShapeKeyframe struct {
 	Time  float64 `json:"time"`
@@ -66,15 +68,17 @@ type terrainShape struct {
 	Name         string                 `json:"name,omitempty"`
 	Parameters   map[string]float64     `json:"parameters"`
 	// 棱台保持棱面或采用圆滑采样。
-	Sampling   string                `json:"sampling,omitempty"`
-	Profile    [][]float64           `json:"profile,omitempty"`
-	Holes      [][][]float64         `json:"holes,omitempty"`
-	Path       [][]float64           `json:"path,omitempty"`
-	Sections   []terrainShapeSection `json:"sections,omitempty"`
-	LoftPoints [][][]float64         `json:"loftPoints,omitempty"`
-	Style      terrainShapeStyle     `json:"style"`
-	Decorative bool                  `json:"decorative,omitempty"`
-	Mesh       *terrainShapeMesh     `json:"mesh,omitempty"`
+	Sampling string                `json:"sampling,omitempty"`
+	Profile  [][]float64           `json:"profile,omitempty"`
+	Holes    [][][]float64         `json:"holes,omitempty"`
+	Path     [][]float64           `json:"path,omitempty"`
+	Sections []terrainShapeSection `json:"sections,omitempty"`
+	// UV 遮蔽随形状存档；零值保持普通表面的材质和几何共享。
+	UVOcclusion [][]int           `json:"uvOcclusion,omitempty"`
+	LoftPoints  [][][]float64     `json:"loftPoints,omitempty"`
+	Style       terrainShapeStyle `json:"style"`
+	Decorative  bool              `json:"decorative,omitempty"`
+	Mesh        *terrainShapeMesh `json:"mesh,omitempty"`
 }
 
 // 用户确认的细节约束；重要部件优先于固定档位，开口始终保留。
@@ -166,6 +170,21 @@ func validateTerrainShapeDepth(id string, shape *terrainShape, depth int) error 
 	}
 	if shape.Sampling != "" && (id != "shape-prism" || (shape.Sampling != "faceted" && shape.Sampling != "smooth")) {
 		return bizerr.Parameter("只有棱台可声明棱面或圆滑采样")
+	}
+	if grid := shape.UVOcclusion; grid != nil {
+		if len(grid) < 2 || len(grid) > 32 || len(grid[0]) < 2 || len(grid[0]) > 32 {
+			return bizerr.Parameter("UV 遮蔽网格尺寸无效")
+		}
+		for _, row := range grid {
+			if len(row) != len(grid[0]) {
+				return bizerr.Parameter("UV 遮蔽网格行宽不同")
+			}
+			for _, sample := range row {
+				if sample < 0 || sample > 255 {
+					return bizerr.Parameter("UV 遮蔽采样越界")
+				}
+			}
+		}
 	}
 	if shape.RoomID != "" && !roomIDPattern.MatchString(shape.RoomID) {
 		return bizerr.Parameter("所属房间名称无效")
@@ -409,6 +428,9 @@ func validateTerrainShapeMesh(mesh *terrainShapeMesh) error {
 func validateShapeRig(rig *terrainShapeRig) error {
 	invalid := func() error { return bizerr.Parameter("刚性机构描述无效") }
 	if rig.ID == "" || len(rig.ID) > 128 || len(rig.Parent) > 128 || rig.Parent == rig.ID || len(rig.Axis) != 3 || len(rig.Pivot) != 3 {
+		return invalid()
+	}
+	if rig.Interactive != nil && (rig.Kind != "hinge" || rig.Parent != "") {
 		return invalid()
 	}
 	if rig.Kind != "fixed" && rig.Kind != "hinge" && rig.Kind != "slider" {

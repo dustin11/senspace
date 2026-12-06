@@ -672,16 +672,19 @@ func TestMapRetiredBuildingDocument(t *testing.T) {
 		{"id":"old-door","kind":"object","presetId":"house-door","interaction":{"hingeAngle":0.8},"variantSeed":1,"transform":` + transform + `},
 		{"id":"old-roof","kind":"object","presetId":"house-roof","variantSeed":1,"transform":` + transform + `},
 		{"id":"old-base","kind":"object","presetId":"box","variantSeed":1,"transform":` + transform + `},
+		{"id":"old-groves","kind":"object","presetId":"storybook-bank-groves","variantSeed":1,"transform":` + transform + `},
+		{"id":"old-stream","kind":"object","presetId":"storybook-stream","variantSeed":1,"transform":` + transform + `},
 		{"id":"arch","kind":"object","presetId":"arch","variantSeed":1,"transform":` + transform + `},
 		{"id":"cypress","kind":"object","presetId":"cypress","variantSeed":1,"transform":` + transform + `,
 			"surfaceAttachment":{"kind":"simple","hostObjectId":"old-base","localTransform":` + transform + `}}
 	],"assemblies":[
 		{"id":"old-house","kind":"assembly","name":"模块房屋","memberIds":["old-roof","old-base"],"transform":` + transform + `},
-		{"id":"custom","kind":"assembly","name":"模块房屋","memberIds":["arch","cypress"],"transform":` + transform + `}
+		{"id":"custom","kind":"assembly","name":"模块房屋","memberIds":["arch","old-groves","cypress","old-stream"],"transform":` + transform + `}
 	],"prefabs":[{"id":"mixed","kind":"prefab","name":"自建围廊","parts":[
 		{"presetId":"pavilion-column","variantSeed":1,"transform":` + transform + `},
+		{"presetId":"storybook-stream","variantSeed":1,"transform":` + transform + `},
 		{"presetId":"arch","variantSeed":1,"transform":` + transform + `},
-		{"presetId":"cypress","variantSeed":1,"transform":` + transform + `,"surfaceHostPartIndex":1,"surfaceLocalTransform":` + transform + `}
+		{"presetId":"cypress","variantSeed":1,"transform":` + transform + `,"surfaceHostPartIndex":2,"surfaceLocalTransform":` + transform + `}
 	]}]}`
 	response := mapDocument(terrain_domain.Document{
 		SchemaVersion: currentSchemaVersion, Revision: 7, ContentHash: "old", StateJson: state,
@@ -707,5 +710,19 @@ func TestMapRetiredBuildingDocument(t *testing.T) {
 	}
 	if _, changed := migrateRetiredTerrainBuildings(response.State); changed {
 		t.Fatal("重复读取触发了迁移")
+	}
+	packed, err := packValidatedTerrainObjects(json.RawMessage(state))
+	if err != nil {
+		t.Fatal(err)
+	}
+	packedResponse, err := terrainResponseWithObjects(mapDocument(terrain_domain.Document{
+		SchemaVersion: currentSchemaVersion, Revision: 7, ContentHash: "old", StateJson: string(packed),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	packedState, err := validateState(packedResponse.State)
+	if err != nil || string(packedState) != string(normalized) {
+		t.Fatalf("展开后的迁移结果有差异：%s (%v)", packedState, err)
 	}
 }

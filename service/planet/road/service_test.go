@@ -33,6 +33,20 @@ func TestValidateState(t *testing.T) {
 		}
 	})
 
+	t.Run("preserves elevated platform anchors and shared flagstone", func(t *testing.T) {
+		raised := strings.Replace(string(valid), `"surfaceId":"desktop"`, `"surfaceId":"desktop","regionId":"oak","heightReference":"platform"`, 1)
+		raised = strings.Replace(raised, `"styleId":"asphalt"`, `"styleId":"mossy-flagstone"`, 1)
+		kept, err := validateState(json.RawMessage(raised))
+		if err != nil || !strings.Contains(string(kept), `"heightReference":"platform"`) {
+			t.Fatalf("lost elevated bridge anchor: %s %v", kept, err)
+		}
+		for _, invalid := range []string{strings.Replace(raised, `"regionId":"oak",`, "", 1), strings.Replace(raised, `"heightReference":"platform"`, `"heightReference":"unknown"`, 1)} {
+			if _, err := validateState(json.RawMessage(invalid)); err == nil {
+				t.Fatal("accepted invalid elevation reference")
+			}
+		}
+	})
+
 	t.Run("accepts relaxed maximum grade", func(t *testing.T) {
 		steep := strings.Replace(string(valid), `"maxGrade":0.12`, `"maxGrade":100`, 1)
 		if _, err := validateState(json.RawMessage(steep)); err != nil {

@@ -12,6 +12,7 @@ var retiredBuildingPresetIds = map[string]bool{
 	"wall-door": true, "wall-window": true, "house-door": true, "house-window": true,
 	"house-gable": true, "house-roof": true, "house-lamp": true, "pavilion-roof": true,
 	"pavilion-column": true, "pavilion-railing": true, "stone-table": true, "stone-stool": true,
+	"storybook-bank-groves": true, "storybook-stream": true, "storybook-ridges": true,
 }
 
 var renamedTerrainBuildingPresets = map[string]string{

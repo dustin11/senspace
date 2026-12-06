@@ -12,6 +12,14 @@
     "categoryId": "trees"
   },
   {
+    "id": "mountain-tree-red",
+    "categoryId": "trees"
+  },
+  {
+    "id": "english-oak",
+    "categoryId": "trees"
+  },
+  {
     "id": "shrub",
     "categoryId": "shrubs"
   },

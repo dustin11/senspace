@@ -86,6 +86,8 @@ type terrainMountain struct {
 	// 稳定随机源与侧峰定义。
 	Seed     int64                   `json:"seed"`
 	Branches []terrainMountainBranch `json:"branches"`
+	// 从山局部正 X 轴开始的八向山脚伸缩量，旧山体省略。
+	FootprintScales []float64 `json:"footprintScales,omitempty"`
 	// 没有雕刻时省略岩台定义。
 	Ledges []terrainMountainLedge `json:"ledges,omitempty"`
 	// 没有开洞的山体省略体积雕刻。
@@ -95,6 +97,11 @@ type terrainMountain struct {
 	Grass    float64 `json:"grass"`
 	Gravel   float64 `json:"gravel"`
 	Erosion  float64 `json:"erosion"`
+	// 可选山体材质风格与峰形轮廓，空值沿用默认青石巨岩。
+	Material string `json:"material,omitempty"`
+	Profile  string `json:"profile,omitempty"`
+	// 单独保存显示纹理，原样品的几何参数保持独立。
+	Texture string `json:"texture,omitempty"`
 }
 
 // 校验山体和曲线容量，防止不可重建或无限量生成的发布参数。
@@ -109,10 +116,23 @@ func validateTerrainMountains(mountains []terrainMountain) error {
 			return err
 		}
 		if m.Version != 1 || len(m.Center) != 2 || !valid(m.Center[0], -10000, 10000) || !valid(m.Center[1], -10000, 10000) ||
-			!valid(m.Radius, 1, 500) || !valid(m.Height, .2, 1000) || m.Height/m.Radius > 2.5 ||
+			!valid(m.Radius, .5, 500) || !valid(m.Height, .2, 1000) ||
 			!valid(m.Rotation, -math.Pi*8, math.Pi*8) || m.Seed < 0 || m.Seed > 2147483647 ||
-			!valid(m.Sediment, 0, 2) || !valid(m.Grass, 0, 2) || !valid(m.Gravel, 0, 2) || !valid(m.Erosion, 0, 2) || len(m.Branches) > 6 {
+			!valid(m.Sediment, 0, 2) || !valid(m.Grass, 0, 2) || !valid(m.Gravel, 0, 2) || !valid(m.Erosion, 0, 2) ||
+			(m.Material != "" && m.Material != "alpine-rock" && m.Material != "blue-snow") ||
+			(m.Texture != "" && m.Texture != "alpine-rock" && !planet_surface.IsMaterialID(m.Texture)) ||
+			(m.Profile != "" && m.Profile != "boulder" && m.Profile != "alpine") || len(m.Branches) > 6 {
 			return bizerr.Parameter("山地参数无效")
+		}
+		if m.FootprintScales != nil {
+			if len(m.FootprintScales) != 8 {
+				return bizerr.Parameter("山脚轮廓须有八个控制点")
+			}
+			for _, scale := range m.FootprintScales {
+				if !valid(scale, .5, 1.55) {
+					return bizerr.Parameter("山脚轮廓点无效")
+				}
+			}
 		}
 		nodes := make(map[string]struct{})
 		if err := validateTerrainSculpt(m.Ledges, m.Caves, nodes); err != nil {

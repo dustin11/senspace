@@ -1,6 +1,7 @@
 package terrain
 
 import (
+	"encoding/json"
 	"math"
 
 	"senspace/pkg/bizerr"
@@ -19,6 +20,12 @@ type terrainLake struct {
 	InnerRatio *float64 `json:"innerRatio,omitempty"`
 	// 岸线控制点按角度排列；缺省时使用种子岸线。
 	Shoreline []terrainLakeShorePoint `json:"shoreline,omitempty"`
+	// 细化后的角度与岸线控制点一一对应。
+	ShorelineSampleAngles []float64 `json:"shorelineSampleAngles,omitempty"`
+	// 四个岸线编号在各自分区内的偏角。
+	ShoreAngles []float64 `json:"shoreAngles,omitempty"`
+	// 接受旧客户端传来的编辑范围，写入文档前移除。
+	LegacyShoreRanges json.RawMessage `json:"shoreRanges,omitempty"`
 	// 岩台、洞穴和首次雕刻时中心未开挖地面的高度。
 	Ledges     []terrainMountainLedge `json:"ledges,omitempty"`
 	Caves      []terrainMountainCave  `json:"caves,omitempty"`
@@ -52,11 +59,22 @@ func validateTerrainLakes(lakes []terrainLake) error {
 			lake.Seed < 0 || lake.Seed > 2147483647 || (lake.Geology != "sediment" && lake.Geology != "bedrock") {
 			return bizerr.Parameter("湖盆地质或形态参数无效")
 		}
-		if len(lake.Shoreline) != 0 && len(lake.Shoreline) != 8 {
-			return bizerr.Parameter("湖盆岸线需要 8 个控制点")
+		if lake.ShorelineSampleAngles == nil && len(lake.Shoreline) != 0 && len(lake.Shoreline) != 8 && len(lake.Shoreline) != 128 {
+			return bizerr.Parameter("湖盆岸线采样数量无效")
+		}
+		if lake.ShoreAngles != nil && len(lake.ShoreAngles) != 4 {
+			return bizerr.Parameter("湖盆岸线需要四个编号")
+		}
+		for _, angle := range lake.ShoreAngles {
+			if !within(angle, -math.Pi/4, math.Pi/4) {
+				return bizerr.Parameter("湖盆岸线编号位置超出分区")
+			}
+		}
+		if lake.ShorelineSampleAngles != nil && !validTerrainContourSampleAngles(lake.ShorelineSampleAngles, len(lake.Shoreline)) {
+			return bizerr.Parameter("湖盆岸线采样角无效")
 		}
 		for _, point := range lake.Shoreline {
-			if !within(point.RadiusScale, .5, 1.55) || !within(point.Steepness, .65, 1.6) || !within(point.ShelfRatio, 0, .45) {
+			if !within(point.RadiusScale, minTerrainContourScale, maxTerrainContourScale) || !within(point.Steepness, .65, 1.6) || !within(point.ShelfRatio, 0, .45) {
 				return bizerr.Parameter("湖盆岸线控制点参数无效")
 			}
 		}

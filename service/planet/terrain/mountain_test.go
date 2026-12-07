@@ -14,6 +14,7 @@ import (
 func TestEditableMountainState(t *testing.T) {
 	mountain := terrainMountain{Id: "mountain", Version: 1, Center: []float64{0, 0}, Height: 32, Radius: 8, Seed: 1867, Sediment: 1, Grass: 1, Gravel: .4, Erosion: 1, Texture: "marble",
 		FootprintScales: []float64{1.55, 1, .5, 1, 1, 1, 1, .87},
+		FootprintAngles: []float64{.20, -.33, math.Pi / 4, -math.Pi / 4},
 		Branches:        []terrainMountainBranch{{Id: "ridge", InnerSteepness: .8, Points: []terrainMountainNode{{Id: "root", X: .2, Z: 0, Height: .6, Width: .35}, {Id: "tip", X: 1, Z: .5, Height: .7, Width: .3}}}}}
 	data, err := json.Marshal(mountain)
 	if err != nil {
@@ -30,11 +31,64 @@ func TestEditableMountainState(t *testing.T) {
 	if _, err := validateState(normalized); err != nil {
 		t.Fatalf("无法读取已保存的山体纹理: %v", err)
 	}
-	for _, scales := range [][]float64{{}, {1}, {1.56, 1, 1, 1, 1, 1, 1, 1}, {1, 1, 1, 1, 1, 1, 1, .49}} {
+	reshaped := mountain
+	brushChunk := terrainHeightChunk{X: -1, Z: 0, Encoding: "delta-rle-v1", Data: "AcgB/x8A"}
+	reshaped.Brush = &terrainMountainBrush{Radius: 8, Height: 32, Chunks: []terrainHeightChunk{brushChunk}}
+	reshaped.FootprintScales = make([]float64, 128)
+	for i := range reshaped.FootprintScales {
+		reshaped.FootprintScales[i] = .85 + .2*math.Sin(float64(i)*math.Pi/64)
+	}
+	reshaped.FootprintScales[0], reshaped.FootprintScales[64] = 3, .25
+	data, err = json.Marshal(reshaped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	normalized, err = validateState(json.RawMessage(strings.Replace(source, "MOUNTAIN", string(data), 1)))
+	if err != nil || !strings.Contains(string(normalized), string(data)) {
+		t.Fatalf("山面笔刷、轮廓与四个编号位置无法完整保存: %v", err)
+	}
+	refined := mountain
+	refined.FootprintSampleAngles = []float64{0, .004, .008, .014}
+	refined.FootprintScales = []float64{1, 1.2, 1.55, 1}
+	data, err = json.Marshal(refined)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withLegacy := strings.TrimSuffix(string(data), "}") + `,"footprintRanges":[0.2,0.4,0.2,0.2]}`
+	normalized, err = validateState(json.RawMessage(strings.Replace(source, "MOUNTAIN", withLegacy, 1)))
+	if err != nil || !strings.Contains(string(normalized), string(data)) || strings.Contains(string(normalized), "footprintRanges") {
+		t.Fatalf("应保留轮廓采样并丢弃旧的编辑范围: %v", err)
+	}
+	for _, brush := range []terrainMountainBrush{
+		{Radius: 0, Height: 32, Chunks: []terrainHeightChunk{brushChunk}},
+		{Radius: 8, Height: 32, Chunks: []terrainHeightChunk{brushChunk, brushChunk}},
+		{Radius: 8, Height: 32, Chunks: []terrainHeightChunk{{Encoding: "delta-rle-v1", Data: "AQ=="}}},
+	} {
+		invalid := mountain
+		invalid.Brush = &brush
+		if validateTerrainMountains([]terrainMountain{invalid}) == nil {
+			t.Fatal("接受了无效山面笔划", brush)
+		}
+	}
+	for _, angles := range [][]float64{{}, {0, 0, 0}, {0, 0, 0, 0, 0}, {0, 0, math.Pi/4 + .001, 0}, {-math.Pi/4 - .001, 0, 0, 0}, {0, math.NaN(), 0, 0}} {
+		invalid := mountain
+		invalid.FootprintAngles = angles
+		if validateTerrainMountains([]terrainMountain{invalid}) == nil {
+			t.Fatalf("接受无效的山体编号位置: %v", angles)
+		}
+	}
+	for _, scales := range [][]float64{{}, {1}, {3.01, 1, 1, 1, 1, 1, 1, 1}, {1, 1, 1, 1, 1, 1, 1, .24}} {
 		invalid := mountain
 		invalid.FootprintScales = scales
 		if validateTerrainMountains([]terrainMountain{invalid}) == nil {
 			t.Fatalf("接受了无效的山脚轮廓: %v", scales)
+		}
+	}
+	for _, angles := range [][]float64{{}, {0, .008}, {0, .008, .004, .014}, {0, .004, .008, 2 * math.Pi}} {
+		invalid := refined
+		invalid.FootprintSampleAngles = angles
+		if validateTerrainMountains([]terrainMountain{invalid}) == nil {
+			t.Fatalf("接受了无效的山脚轮廓采样角: %v", angles)
 		}
 	}
 	for _, height := range []float64{math.NaN(), math.Inf(1), 1000.01, -1} {

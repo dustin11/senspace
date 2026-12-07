@@ -1,10 +1,31 @@
 package terrain
 
 import (
+	"encoding/json"
 	"math"
+
 	planet_surface "senspace/domain/planet/surface"
 	"senspace/pkg/bizerr"
 )
+
+// 山坡和湖岸的编号点共用径向比例范围。
+const (
+	minTerrainContourScale = 0.25
+	maxTerrainContourScale = 3
+)
+
+// 非等角方位从零开始严格递增，与轮廓值一一对应。
+func validTerrainContourSampleAngles(angles []float64, count int) bool {
+	if count < 3 || len(angles) != count || angles[0] != 0 {
+		return false
+	}
+	for i := 1; i < len(angles); i++ {
+		if !(angles[i] > angles[i-1] && angles[i] < 2*math.Pi) {
+			return false
+		}
+	}
+	return true
+}
 
 // 山脊控制点，尺寸为相对主山的比例。
 type terrainMountainNode struct {
@@ -73,6 +94,13 @@ type terrainMountainCave struct {
 	FloorTexture string `json:"floorTexture,omitempty"`
 }
 
+// 山面笔刷在山的局部标架内保存首次编辑的尺寸及压缩增量。
+type terrainMountainBrush struct {
+	Radius float64              `json:"radius"`
+	Height float64              `json:"height"`
+	Chunks []terrainHeightChunk `json:"chunks"`
+}
+
 // 平台上的可重建山体，不保存派生网格或纹理。
 type terrainMountain struct {
 	// 稳定身份和算法版本。
@@ -86,8 +114,16 @@ type terrainMountain struct {
 	// 稳定随机源与侧峰定义。
 	Seed     int64                   `json:"seed"`
 	Branches []terrainMountainBranch `json:"branches"`
-	// 从山局部正 X 轴开始的八向山脚伸缩量，旧山体省略。
+	// 从山局部正 X 轴等角采样的山脚伸缩量，旧记录使用八个采样。
 	FootprintScales []float64 `json:"footprintScales,omitempty"`
+	// 细化后的角度与山脚伸缩量一一对应。
+	FootprintSampleAngles []float64 `json:"footprintSampleAngles,omitempty"`
+	// 四个编号在各自四分之一圈内的角度偏移，与山形独立保存。
+	FootprintAngles []float64 `json:"footprintAngles,omitempty"`
+	// 接受旧客户端传来的编辑范围，写入文档前移除。
+	LegacyFootprintRanges json.RawMessage `json:"footprintRanges,omitempty"`
+	// 山面笔刷与整山变换一起保存。
+	Brush *terrainMountainBrush `json:"brush,omitempty"`
 	// 没有雕刻时省略岩台定义。
 	Ledges []terrainMountainLedge `json:"ledges,omitempty"`
 	// 没有开洞的山体省略体积雕刻。
@@ -124,15 +160,37 @@ func validateTerrainMountains(mountains []terrainMountain) error {
 			(m.Profile != "" && m.Profile != "boulder" && m.Profile != "alpine") || len(m.Branches) > 6 {
 			return bizerr.Parameter("山地参数无效")
 		}
+		if brush := m.Brush; brush != nil {
+			if !valid(brush.Radius, .5, 500) || !valid(brush.Height, .2, 1000) {
+				return bizerr.Parameter("山面笔刷尺寸无效")
+			}
+			if err := validateTerrainHeightField(terrainHeightField{Version: 2, CellSize: .5, SamplesPerChunk: 64,
+				HeightUnit: .005, ZeroCode: 32768, Enabled: len(brush.Chunks) > 0, Chunks: brush.Chunks}); err != nil {
+				return err
+			}
+		}
 		if m.FootprintScales != nil {
-			if len(m.FootprintScales) != 8 {
-				return bizerr.Parameter("山脚轮廓须有八个控制点")
+			if m.FootprintSampleAngles == nil && len(m.FootprintScales) != 8 && len(m.FootprintScales) != 128 {
+				return bizerr.Parameter("山脚轮廓采样数量无效")
 			}
 			for _, scale := range m.FootprintScales {
-				if !valid(scale, .5, 1.55) {
+				if !valid(scale, minTerrainContourScale, maxTerrainContourScale) {
 					return bizerr.Parameter("山脚轮廓点无效")
 				}
 			}
+		}
+		if m.FootprintAngles != nil {
+			if len(m.FootprintAngles) != 4 {
+				return bizerr.Parameter("山脚轮廓须有四个编号")
+			}
+			for _, angle := range m.FootprintAngles {
+				if !valid(angle, -math.Pi/4, math.Pi/4) {
+					return bizerr.Parameter("山脚编号位置超出分区")
+				}
+			}
+		}
+		if m.FootprintSampleAngles != nil && !validTerrainContourSampleAngles(m.FootprintSampleAngles, len(m.FootprintScales)) {
+			return bizerr.Parameter("山脚轮廓采样角无效")
 		}
 		nodes := make(map[string]struct{})
 		if err := validateTerrainSculpt(m.Ledges, m.Caves, nodes); err != nil {

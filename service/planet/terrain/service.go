@@ -655,6 +655,12 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 		if err := validateTerrainMountains(platform.Mountains); err != nil {
 			return nil, err
 		}
+		for i := range platform.HeightField.Lakes {
+			platform.HeightField.Lakes[i].LegacyShoreRanges = nil
+		}
+		for i := range platform.Mountains {
+			platform.Mountains[i].LegacyFootprintRanges = nil
+		}
 		if err := validateTerrainRoadTunnels(platform.RoadTunnels); err != nil {
 			return nil, err
 		}

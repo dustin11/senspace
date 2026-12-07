@@ -4,6 +4,7 @@ import (
 	"math"
 	"regexp"
 	"senspace/pkg/bizerr"
+	"strings"
 )
 
 // 房间布局绑定静态形状锚点，坐标使用锚点局部空间。
@@ -38,7 +39,7 @@ func validateTerrainRooms(layout *terrainRoomLayout) error {
 		return nil
 	}
 	invalid := func() error { return bizerr.Parameter("房间区域或开口描述无效") }
-	if len(layout.Signature) > 128 || len(layout.Rooms) == 0 || len(layout.Rooms) > 64 || len(layout.Portals) > 256 {
+	if len(layout.Signature) > 128 || hasDisallowedControlOrBidi(layout.Signature) || len(layout.Rooms) == 0 || len(layout.Rooms) > 64 || len(layout.Portals) > 256 {
 		return invalid()
 	}
 	point := func(p []float64) bool {
@@ -71,7 +72,9 @@ func validateTerrainRooms(layout *terrainRoomLayout) error {
 	dot := func(a, b []float64) float64 { return a[0]*b[0] + a[1]*b[1] + a[2]*b[2] }
 	for _, portal := range layout.Portals {
 		p := portal.Polygon
-		if !ids[portal.From] || !ids[portal.To] || portal.From == portal.To || len(p) < 3 || len(p) > 16 || len(portal.DoorRigID) > 128 || math.IsNaN(portal.ClosedValue) || math.IsInf(portal.ClosedValue, 0) {
+		if !ids[portal.From] || !ids[portal.To] || portal.From == portal.To || len(p) < 3 || len(p) > 16 ||
+			len(portal.DoorRigID) > 128 || (portal.DoorRigID != "" && (strings.TrimSpace(portal.DoorRigID) != portal.DoorRigID || hasDisallowedControlOrBidi(portal.DoorRigID))) ||
+			math.IsNaN(portal.ClosedValue) || math.IsInf(portal.ClosedValue, 0) {
 			return invalid()
 		}
 		for _, v := range p {

@@ -24,5 +24,11 @@ func LimitRequestBodyBytes(w http.ResponseWriter, r *http.Request, maxBytes int6
 
 // IsRequestBodyTooLargeError 判断错误是否由请求体超限引起。
 func IsRequestBodyTooLargeError(err error) bool {
-	return err != nil && (errors.Is(err, ErrRequestBodyTooLarge) || err.Error() == "http: request body too large")
+	if err == nil {
+		return false
+	}
+	var maxBytesErr *http.MaxBytesError
+	return errors.Is(err, ErrRequestBodyTooLarge) ||
+		errors.As(err, &maxBytesErr) ||
+		err.Error() == "http: request body too large"
 }

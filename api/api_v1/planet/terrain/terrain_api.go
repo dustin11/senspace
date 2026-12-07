@@ -9,6 +9,7 @@ import (
 	"senspace/pkg/app/contextx"
 	"senspace/pkg/bizerr"
 	"senspace/pkg/e"
+	"senspace/pkg/util"
 	terrain_service "senspace/service/planet/terrain"
 
 	"github.com/gin-gonic/gin"
@@ -37,8 +38,19 @@ func GetPublished(c *gin.Context) {
 func SavePublished(c *contextx.AppContext) {
 	planetId, err := strconv.Atoi(c.Gin.Param("planetId"))
 	e.PanicIfParameterError(err != nil || planetId <= 0, "planetId无效")
+	if err := util.LimitRequestBodyBytes(c.Gin.Writer, c.Gin.Request, terrain_service.MaxSaveRequestBodyBytes); err != nil {
+		if util.IsRequestBodyTooLargeError(err) {
+			panic(e.NewError(http.StatusRequestEntityTooLarge, 200413, "地形发布请求体超过上限"))
+		}
+		e.PanicServerErr(err)
+	}
 	var request terrain_service.SaveRequest
-	e.PanicParameterError(c.Gin.ShouldBindJSON(&request))
+	if err := c.Gin.ShouldBindJSON(&request); err != nil {
+		if util.IsRequestBodyTooLargeError(err) {
+			panic(e.NewError(http.StatusRequestEntityTooLarge, 200413, "地形发布请求体超过上限"))
+		}
+		e.PanicParameterError(err)
+	}
 	document, err := terrain_service.SavePublished(planetId, request, c.User)
 	if err != nil {
 		bizerr.PanicHTTP(err)

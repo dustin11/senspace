@@ -22,12 +22,14 @@ var renamedTerrainBuildingPresets = map[string]string{
 
 func hasRetiredBuildingData(state json.RawMessage) bool {
 	for id := range retiredBuildingPresetIds {
-		if bytes.Contains(state, []byte(`"`+id+`"`)) {
+		if bytes.Contains(state, []byte(`"presetId":"`+id+`"`)) ||
+			bytes.Contains(state, []byte(`"presetId": "`+id+`"`)) {
 			return true
 		}
 	}
 	for name := range renamedTerrainBuildingPresets {
-		if bytes.Contains(state, []byte(name)) {
+		if bytes.Contains(state, []byte(`"name":"`+name+`"`)) ||
+			bytes.Contains(state, []byte(`"name": "`+name+`"`)) {
 			return true
 		}
 	}

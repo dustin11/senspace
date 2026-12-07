@@ -12,6 +12,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"senspace/domain"
@@ -31,8 +32,14 @@ const (
 	currentSchemaVersion = 10
 	// 单个地形状态允许的最大字节数。
 	maxStateBytes = 2 * 1024 * 1024
+	// MaxSaveRequestBodyBytes 限制地形发布 HTTP 请求体上限，为外层信封预留 64 KiB。
+	MaxSaveRequestBodyBytes = maxStateBytes + 64*1024
 	// 单个星球允许的平台记录上限。
 	maxPlatforms = 128
+	// 单个星球允许的高度块总量（含平台高度场与山面笔刷）。
+	maxTotalHeightChunks = 8192
+	// 单个星球允许的道路山洞截面总量。
+	maxTotalRoadTunnelSections = 32768
 	// 单个星球允许的物件记录上限。
 	maxObjects = 5000
 	// 单个星球允许的组合体记录上限。
@@ -50,6 +57,8 @@ const (
 	// 稀疏覆盖层和有效遮罩块预算。
 	maxVegetationCoverageLayers = 512
 	maxVegetationCoverageTiles  = 384
+	// 公开读取触发旧数据惰性迁移时的最大 CAS 重试次数。
+	maxGetPublishedMigrateRetries = 5
 )
 
 // 空地形状态的规范 JSON 表示。
@@ -396,7 +405,7 @@ func GetPublished(planetId int) (*DocumentResponse, error) {
 	if domain.Db == nil {
 		return nil, fmt.Errorf("planet terrain db not initialized")
 	}
-	for {
+	for attempt := 0; attempt < maxGetPublishedMigrateRetries; attempt++ {
 		var document terrain_domain.Document
 		err := domain.Db.First(&document, "planet_id = ?", planetId).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -431,6 +440,23 @@ func GetPublished(planetId int) (*DocumentResponse, error) {
 			return terrainResponseWithObjects(response)
 		}
 	}
+	return nil, fmt.Errorf("load terrain document: concurrent update retry limit exceeded")
+}
+
+// validateTerrainOwner 使用数据库中的真实星球归属验证发布权限。
+func validateTerrainOwner(db *gorm.DB, planetId int, userId uint64) error {
+	var databaseUser sys.User
+	if err := db.Select("id", "planet_id").First(&databaseUser, userId).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return bizerr.Unauthorized()
+		}
+		return err
+	}
+	// 权限以数据库中的 sys_user.planet_id 为准，不能只信任 JWT 快照。
+	if databaseUser.PlanetId != planetId {
+		return bizerr.Forbidden("只有星球主人可以保存地形")
+	}
+	return nil
 }
 
 // 校验星球真实归属并以乐观锁保存地形。
@@ -451,26 +477,25 @@ func SavePublished(
 	if request.SchemaVersion != currentSchemaVersion {
 		return nil, bizerr.Parameter("不支持的地形结构版本")
 	}
-	normalizedState, err := validateState(request.State)
-	if err != nil {
-		return nil, err
+	if len(request.State) == 0 || len(request.State) > maxStateBytes {
+		return nil, bizerr.Parameter("地形状态无效或过大")
 	}
 	if domain.Db == nil {
 		return nil, fmt.Errorf("planet terrain db not initialized")
 	}
+	// 先校验星球归属再执行解压与全量结构校验，避免非主人账号消耗服务端资源。
+	if err := validateTerrainOwner(domain.Db, planetId, user.Id); err != nil {
+		return nil, err
+	}
+	normalizedState, err := validateState(request.State)
+	if err != nil {
+		return nil, err
+	}
 
 	var saved terrain_domain.Document
 	err = domain.Db.Transaction(func(tx *gorm.DB) error {
-		var databaseUser sys.User
-		if err := tx.Select("id", "planet_id").First(&databaseUser, user.Id).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return bizerr.Unauthorized()
-			}
+		if err := validateTerrainOwner(tx, planetId, user.Id); err != nil {
 			return err
-		}
-		// 权限以数据库中的 sys_user.planet_id 为准，不能只信任 JWT 快照。
-		if databaseUser.PlanetId != planetId {
-			return bizerr.Forbidden("只有星球主人可以保存地形")
 		}
 
 		var current terrain_domain.Document
@@ -633,6 +658,10 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 	usedIds := make(map[string]struct{}, len(envelope.Platforms)+len(envelope.Objects)+len(envelope.Assemblies)+len(envelope.Prefabs)+len(envelope.VegetationPatches)+len(envelope.VegetationCoverageLayers))
 	platformIds := make(map[string]struct{}, len(envelope.Platforms))
 	objectIds := make(map[string]struct{}, len(envelope.Objects))
+	objectRigById := make(map[string]*terrainShapeRig)
+	shapeBudget := &terrainShapeBudget{}
+	totalHeightChunks := 0
+	totalRoadTunnelSections := 0
 	for _, platform := range envelope.Platforms {
 		if platform.Kind != "platform" {
 			return nil, bizerr.Parameter("地形平台kind无效")
@@ -649,8 +678,20 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 		if v := platform.Storybook; v != nil && (len(v.Center) != 2 || math.Abs(v.Center[0]) > 10000 || math.Abs(v.Center[1]) > 10000 || v.Scale < 0.22 || v.Scale > 1) {
 			return nil, bizerr.Parameter("山谷安装标架无效")
 		}
+		totalHeightChunks += len(platform.HeightField.Chunks)
+		if totalHeightChunks > maxTotalHeightChunks {
+			return nil, bizerr.Parameter("地形高度块总数超过上限")
+		}
 		if err := validateTerrainHeightField(platform.HeightField); err != nil {
 			return nil, err
+		}
+		for _, mountain := range platform.Mountains {
+			if mountain.Brush != nil {
+				totalHeightChunks += len(mountain.Brush.Chunks)
+				if totalHeightChunks > maxTotalHeightChunks {
+					return nil, bizerr.Parameter("地形高度块总数超过上限")
+				}
+			}
 		}
 		if err := validateTerrainMountains(platform.Mountains); err != nil {
 			return nil, err
@@ -660,6 +701,12 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 		}
 		for i := range platform.Mountains {
 			platform.Mountains[i].LegacyFootprintRanges = nil
+		}
+		for _, tunnel := range platform.RoadTunnels {
+			totalRoadTunnelSections += len(tunnel.Sections)
+			if totalRoadTunnelSections > maxTotalRoadTunnelSections {
+				return nil, bizerr.Parameter("道路山洞截面总数超过上限")
+			}
 		}
 		if err := validateTerrainRoadTunnels(platform.RoadTunnels); err != nil {
 			return nil, err
@@ -695,8 +742,11 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 		if !validTerrainTransform(object.Transform) {
 			return nil, bizerr.Parameter("地形物件变换无效")
 		}
-		if err := validateTerrainShape(object.PresetId, object.Shape); err != nil {
+		if err := validateTerrainShapeWithBudget(object.PresetId, object.Shape, shapeBudget); err != nil {
 			return nil, err
+		}
+		if object.Shape != nil && object.Shape.Rig != nil {
+			objectRigById[object.Id] = object.Shape.Rig
 		}
 		objectIds[object.Id] = struct{}{}
 	}
@@ -740,7 +790,7 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 		if err := validateTerrainRecordId(assembly.Id, usedIds); err != nil {
 			return nil, err
 		}
-		if strings.TrimSpace(assembly.Name) == "" || utf8.RuneCountInString(assembly.Name) > 80 {
+		if strings.TrimSpace(assembly.Name) == "" || utf8.RuneCountInString(assembly.Name) > 80 || hasDisallowedControlOrBidi(assembly.Name) {
 			return nil, bizerr.Parameter("地形组合体名称无效")
 		}
 		if !validTerrainTransform(assembly.Transform) {
@@ -750,6 +800,7 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 			return nil, bizerr.Parameter("地形组合体成员数量无效")
 		}
 		assemblyMemberIds := make(map[string]struct{}, len(assembly.MemberIds))
+		var assemblyRigs []*terrainShapeRig
 		for _, memberId := range assembly.MemberIds {
 			if _, exists := objectIds[memberId]; !exists {
 				return nil, bizerr.Parameter("地形组合体成员不存在")
@@ -762,8 +813,18 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 			}
 			assemblyMemberIds[memberId] = struct{}{}
 			groupedObjectIds[memberId] = struct{}{}
+			if rig := objectRigById[memberId]; rig != nil {
+				assemblyRigs = append(assemblyRigs, rig)
+			}
+		}
+		if err := validateShapeRigHierarchy(assemblyRigs); err != nil {
+			return nil, err
 		}
 	}
+	totalPrefabVegetationPatches := 0
+	totalPrefabVegetationInstances := 0
+	totalPrefabCoverageLayers := 0
+	totalPrefabCoverageTiles := 0
 	for prefabIndex := range envelope.Prefabs {
 		prefab := &envelope.Prefabs[prefabIndex]
 		if prefab.Kind != "prefab" {
@@ -772,16 +833,26 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 		if err := validateTerrainRecordId(prefab.Id, usedIds); err != nil {
 			return nil, err
 		}
-		if strings.TrimSpace(prefab.Name) == "" || utf8.RuneCountInString(prefab.Name) > 80 {
+		if strings.TrimSpace(prefab.Name) == "" || utf8.RuneCountInString(prefab.Name) > 80 || hasDisallowedControlOrBidi(prefab.Name) {
 			return nil, bizerr.Parameter("地形预制体名称无效")
 		}
 		if len(prefab.Parts) == 0 || len(prefab.Parts) > maxPrefabParts {
 			return nil, bizerr.Parameter("地形预制体部件数量无效")
 		}
-		for _, part := range prefab.Parts {
-			if err := validateTerrainPrefabPart(part, len(prefab.Parts), prefab.Parts); err != nil {
+		var prefabRigs []*terrainShapeRig
+		for partIndex, part := range prefab.Parts {
+			if err := validateTerrainPrefabPart(partIndex, part, len(prefab.Parts), prefab.Parts, shapeBudget); err != nil {
 				return nil, err
 			}
+			if part.Shape != nil && part.Shape.Rig != nil {
+				prefabRigs = append(prefabRigs, part.Shape.Rig)
+			}
+		}
+		if err := validateTerrainPrefabPartCycles(prefab.Parts); err != nil {
+			return nil, err
+		}
+		if err := validateShapeRigHierarchy(prefabRigs); err != nil {
+			return nil, err
 		}
 		if prefab.VegetationPatches == nil {
 			prefab.VegetationPatches = []terrainPrefabVegetationPatch{}
@@ -789,8 +860,12 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 		if prefab.VegetationCoverageLayers == nil {
 			prefab.VegetationCoverageLayers = []terrainPrefabVegetationCoverage{}
 		}
+		totalPrefabVegetationPatches += len(prefab.VegetationPatches)
+		totalPrefabCoverageLayers += len(prefab.VegetationCoverageLayers)
 		if len(prefab.VegetationPatches) > maxVegetationPatches ||
-			len(prefab.VegetationCoverageLayers) > maxVegetationCoverageLayers {
+			len(prefab.VegetationCoverageLayers) > maxVegetationCoverageLayers ||
+			totalPrefabVegetationPatches > maxVegetationPatches ||
+			totalPrefabCoverageLayers > maxVegetationCoverageLayers {
 			return nil, bizerr.Parameter("地形预制体植被记录超过上限")
 		}
 		prefabInstanceCount := 0
@@ -799,7 +874,8 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 				return nil, err
 			}
 			prefabInstanceCount += len(patch.Instances)
-			if prefabInstanceCount > maxVegetationInstances {
+			totalPrefabVegetationInstances += len(patch.Instances)
+			if prefabInstanceCount > maxVegetationInstances || totalPrefabVegetationInstances > maxVegetationInstances {
 				return nil, bizerr.Parameter("地形预制体植被实例超过上限")
 			}
 		}
@@ -809,7 +885,8 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 				return nil, err
 			}
 			prefabTileCount += len(layer.Tiles)
-			if prefabTileCount > maxVegetationCoverageTiles {
+			totalPrefabCoverageTiles += len(layer.Tiles)
+			if prefabTileCount > maxVegetationCoverageTiles || totalPrefabCoverageTiles > maxVegetationCoverageTiles {
 				return nil, bizerr.Parameter("地形预制体覆盖块超过上限")
 			}
 		}
@@ -831,11 +908,14 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 	if packed {
 		return packValidatedTerrainObjects(normalized)
 	}
+	if len(normalized) > maxStateBytes {
+		return nil, bizerr.Parameter("地形状态过大")
+	}
 	return normalized, nil
 }
 
 // validateTerrainPrefabPart 校验预制体内部的可实例化部件。
-func validateTerrainPrefabPart(part terrainPrefabPart, partCount int, parts []terrainPrefabPart) error {
+func validateTerrainPrefabPart(partIndex int, part terrainPrefabPart, partCount int, parts []terrainPrefabPart, budget *terrainShapeBudget) error {
 	if _, exists := terrainObjectPresetIds[part.PresetId]; !exists {
 		return bizerr.Parameter("地形预制体部件预设无效")
 	}
@@ -850,7 +930,7 @@ func validateTerrainPrefabPart(part terrainPrefabPart, partCount int, parts []te
 	if !validTerrainTransform(part.Transform) {
 		return bizerr.Parameter("地形预制体部件变换无效")
 	}
-	if err := validateTerrainShape(part.PresetId, part.Shape); err != nil {
+	if err := validateTerrainShapeWithBudget(part.PresetId, part.Shape, budget); err != nil {
 		return err
 	}
 	if (part.SurfaceHostPartIndex == nil) != (part.SurfaceLocalTransform == nil) {
@@ -858,7 +938,7 @@ func validateTerrainPrefabPart(part terrainPrefabPart, partCount int, parts []te
 	}
 	if part.SurfaceHostPartIndex != nil {
 		if *part.SurfaceHostPartIndex < 0 || *part.SurfaceHostPartIndex >= partCount ||
-			*part.SurfaceHostPartIndex >= len(parts) {
+			*part.SurfaceHostPartIndex >= len(parts) || *part.SurfaceHostPartIndex == partIndex {
 			return bizerr.Parameter("地形预制体贴附宿主无效")
 		}
 		if _, isPlant := terrainPlantPresetIds[parts[*part.SurfaceHostPartIndex].PresetId]; isPlant && !validTerrainPlantAttachment(part.PresetId, parts[*part.SurfaceHostPartIndex].PresetId) {
@@ -866,6 +946,36 @@ func validateTerrainPrefabPart(part terrainPrefabPart, partCount int, parts []te
 		}
 		if !validTerrainTransform(*part.SurfaceLocalTransform) {
 			return bizerr.Parameter("地形预制体局部贴附变换无效")
+		}
+	}
+	return nil
+}
+
+// validateTerrainPrefabPartCycles 防止预制体内部部件贴附形成环。
+func validateTerrainPrefabPartCycles(parts []terrainPrefabPart) error {
+	state := make([]uint8, len(parts))
+	path := make([]int, 0, 16)
+	for start := range parts {
+		if state[start] == 2 || parts[start].SurfaceHostPartIndex == nil {
+			continue
+		}
+		path = path[:0]
+		for current := start; current >= 0; {
+			if state[current] == 1 {
+				return bizerr.Parameter("地形预制体贴附不能形成循环")
+			}
+			if state[current] == 2 {
+				break
+			}
+			state[current] = 1
+			path = append(path, current)
+			if parts[current].SurfaceHostPartIndex == nil {
+				break
+			}
+			current = *parts[current].SurfaceHostPartIndex
+		}
+		for _, index := range path {
+			state[index] = 2
 		}
 	}
 	return nil
@@ -1002,7 +1112,7 @@ func validateTerrainSurfaceAnchor(
 	return nil
 }
 
-// validateTerrainSurfaceAttachmentCycles 防止简单贴附和精确贴附形成环。
+// validateTerrainSurfaceAttachmentCycles 使用三色标记在线性时间内防止简单贴附和精确贴附形成环。
 func validateTerrainSurfaceAttachmentCycles(objects []terrainObject) error {
 	hostByChild := make(map[string]string)
 	for _, object := range objects {
@@ -1010,13 +1120,25 @@ func validateTerrainSurfaceAttachmentCycles(objects []terrainObject) error {
 			hostByChild[object.Id] = object.SurfaceAttachment.HostObjectId
 		}
 	}
+	state := make(map[string]uint8, len(hostByChild))
+	path := make([]string, 0, 16)
 	for childId := range hostByChild {
-		visited := map[string]struct{}{childId: {}}
-		for hostId := hostByChild[childId]; hostId != ""; hostId = hostByChild[hostId] {
-			if _, exists := visited[hostId]; exists {
+		if state[childId] == 2 {
+			continue
+		}
+		path = path[:0]
+		for current := childId; current != ""; current = hostByChild[current] {
+			if state[current] == 1 {
 				return bizerr.Parameter("地形贴附不能形成循环")
 			}
-			visited[hostId] = struct{}{}
+			if state[current] == 2 {
+				break
+			}
+			state[current] = 1
+			path = append(path, current)
+		}
+		for _, node := range path {
+			state[node] = 2
 		}
 	}
 	return nil
@@ -1153,9 +1275,9 @@ func validateTerrainVegetationPatch(
 		if err := validateTerrainVegetationEdit(instance); err != nil {
 			return err
 		}
-		if len(instance.PlatformId) > 0 && string(instance.PlatformId) != "null" {
+		if trimmedPlatformId := bytes.TrimSpace(instance.PlatformId); len(trimmedPlatformId) > 0 && string(trimmedPlatformId) != "null" {
 			var platformId string
-			if err := json.Unmarshal(instance.PlatformId, &platformId); err != nil {
+			if err := json.Unmarshal(trimmedPlatformId, &platformId); err != nil {
 				return bizerr.Parameter("植被实例平台无效")
 			}
 			if _, exists := platformIds[platformId]; !exists {
@@ -1426,15 +1548,21 @@ func validateTerrainHeightChunkData(
 		if encodedDelta&1 == 1 {
 			delta = -delta - 1
 		}
-		for index := uint64(0); index < runLength; index++ {
-			height := int64(previous) + delta
-			if height < 0 || height > 65535 {
-				return false, bizerr.Parameter("地形高度块采样越界")
-			}
-			previous = int(height)
-			hasHeightChange = hasHeightChange || previous != zeroCode
-			samples++
+		if delta < -65535 || delta > 65535 {
+			return false, bizerr.Parameter("地形高度块采样越界")
 		}
+		first := int64(previous) + delta
+		last := int64(previous) + int64(runLength)*delta
+		if first < 0 || first > 65535 || last < 0 || last > 65535 {
+			return false, bizerr.Parameter("地形高度块采样越界")
+		}
+		if delta == 0 {
+			hasHeightChange = hasHeightChange || previous != zeroCode
+		} else if runLength > 1 || last != int64(zeroCode) {
+			hasHeightChange = true
+		}
+		previous = int(last)
+		samples += int(runLength)
 	}
 	if samples != expectedSamples || cursor != len(bytes) {
 		return false, bizerr.Parameter("地形高度块采样数量无效")
@@ -1469,9 +1597,21 @@ func ensureJsonEnd(decoder *json.Decoder) error {
 	return err
 }
 
-// 校验跨平台和物件唯一的稳定记录 ID。
+// hasDisallowedControlOrBidi 拒绝控制字符及 Unicode 双向覆盖/隔离格式字符。
+func hasDisallowedControlOrBidi(value string) bool {
+	for _, r := range value {
+		if unicode.IsControl(r) || r == '\u061c' || r == '\u200e' || r == '\u200f' ||
+			(r >= '\u202a' && r <= '\u202e') || (r >= '\u2066' && r <= '\u2069') {
+			return true
+		}
+	}
+	return false
+}
+
+// 校验跨平台和物件唯一的稳定记录 ID，禁止控制字符和内部复合分隔符 '#'。
 func validateTerrainRecordId(id string, usedIds map[string]struct{}) error {
-	if id == "" || strings.TrimSpace(id) != id || len(id) > maxRecordIdLength {
+	if id == "" || strings.TrimSpace(id) != id || len(id) > maxRecordIdLength ||
+		strings.ContainsRune(id, '#') || hasDisallowedControlOrBidi(id) {
 		return bizerr.Parameter("地形记录id无效")
 	}
 	if _, exists := usedIds[id]; exists {

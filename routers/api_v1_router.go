@@ -88,7 +88,10 @@ func SetupApiV1Router(router *gin.Engine) {
 			context.WithAppContext(plugin_share_api.GetResource),
 		)
 	}
-	planetTerrainPublicRouter := router.Group("/api/v1/planet")
+	planetTerrainPublicRouter := router.Group(
+		"/api/v1/planet",
+		middleware.RateLimit(120, 40, middleware.RateLimitByIP),
+	)
 	{
 		planetTerrainPublicRouter.GET("/:planetId/terrain", terrain_api.GetPublished)
 		planetTerrainPublicRouter.GET("/:planetId/roads", road_api.GetPublished)
@@ -223,7 +226,10 @@ func SetupApiV1Router(router *gin.Engine) {
 		taskRouter.POST("/:id/retry", context.WithAppContext(task_api.RetryTask))
 		taskRouter.DELETE("/:id", context.WithAppContext(task_api.DeleteTask))
 	}
-	planetTerrainRouter := apiRouter.Group("/planet")
+	planetTerrainRouter := apiRouter.Group(
+		"/planet",
+		middleware.RateLimit(20, 6, middleware.RateLimitByUserOrIP),
+	)
 	{
 		planetTerrainRouter.PUT("/:planetId/terrain", context.WithAppContext(terrain_api.SavePublished))
 		planetTerrainRouter.PUT("/:planetId/roads", context.WithAppContext(road_api.SavePublished))

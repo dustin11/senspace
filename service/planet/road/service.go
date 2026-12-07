@@ -30,6 +30,8 @@ const (
 	defaultRoadWidth = 3
 	// 单个道路状态允许的最大字节数。
 	maxStateBytes = 2 * 1024 * 1024
+	// MaxSaveRequestBodyBytes 限制道路发布 HTTP 请求体上限，为外层信封预留 64 KiB。
+	MaxSaveRequestBodyBytes = maxStateBytes + 64*1024
 	// 单个星球允许的道路节点上限。
 	maxRoadNodes = 2000
 	// 单个星球允许的道路段上限。
@@ -156,12 +158,19 @@ func SavePublished(
 	if request.SchemaVersion != currentSchemaVersion {
 		return nil, bizerr.Parameter("不支持的道路结构版本")
 	}
-	normalizedState, err := validateState(request.State)
-	if err != nil {
-		return nil, err
+	if len(request.State) == 0 || len(request.State) > maxStateBytes {
+		return nil, bizerr.Parameter("道路状态格式无效")
 	}
 	if domain.Db == nil {
 		return nil, fmt.Errorf("planet road db not initialized")
+	}
+	// 先校验星球归属再执行完整 JSON 校验，避免非主人账号消耗服务端资源。
+	if err := validateOwner(domain.Db, planetId, user.Id); err != nil {
+		return nil, err
+	}
+	normalizedState, err := validateState(request.State)
+	if err != nil {
+		return nil, err
 	}
 
 	var saved road_domain.Document

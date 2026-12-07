@@ -8,15 +8,16 @@ import (
 	"senspace/pkg/bizerr"
 )
 
-// 山坡和湖岸的编号点共用径向比例范围。
+// 山坡和湖岸的编号点共用径向比例范围与采样上限。
 const (
-	minTerrainContourScale = 0.25
-	maxTerrainContourScale = 3
+	minTerrainContourScale   = 0.25
+	maxTerrainContourScale   = 3
+	maxTerrainContourSamples = 1024
 )
 
 // 非等角方位从零开始严格递增，与轮廓值一一对应。
 func validTerrainContourSampleAngles(angles []float64, count int) bool {
-	if count < 3 || len(angles) != count || angles[0] != 0 {
+	if count < 3 || count > maxTerrainContourSamples || len(angles) != count || angles[0] != 0 {
 		return false
 	}
 	for i := 1; i < len(angles); i++ {

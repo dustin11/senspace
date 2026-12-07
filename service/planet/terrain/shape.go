@@ -1,11 +1,31 @@
 package terrain
 
 import (
+	"bytes"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
 	"math"
 	"regexp"
 	"senspace/pkg/bizerr"
 	"strings"
+	"unicode/utf16"
+)
+
+const (
+	// 导入 GLB 文件名按 UTF-16 码元计数，与前端 string.length 上限保持一致。
+	maxImportSourceNameUTF16 = 128
+	// 单个导入 GLB 解码后的最大字节数（1 MiB）。
+	maxImportSourceDecodedBytes = 1024 * 1024
+	// 静态网格法线与 UV 坐标分量的绝对值上限。
+	maxShapeMeshNormalAbs = 100.0
+	maxShapeMeshUVAbs     = 1000.0
+	// 刚性机构父子链最大深度，与前端 validateTerrainRigHierarchy 一致。
+	maxShapeRigDepth = 32
+	// glTF 2.0 二进制容器魔数与块类型标识（小端序）。
+	glbMagicHeader   uint32 = 0x46546c67
+	glbChunkTypeJSON uint32 = 0x4e4f534a
+	glbChunkTypeBin  uint32 = 0x004e4942
 )
 
 // 参数化形状的持久化描述，派生几何不作为运行时权威状态。
@@ -151,9 +171,14 @@ func validShapePoints(points [][]float64, dimensions, minimum int) bool {
 
 // 同时校验物件和预制体形状，避免服务端重编码丢失源参数。
 func validateTerrainShape(id string, shape *terrainShape) error {
-	return validateTerrainShapeDepth(id, shape, 0)
+	return validateTerrainShapeWithBudget(id, shape, &terrainShapeBudget{})
 }
-func validateTerrainShapeDepth(id string, shape *terrainShape, depth int) error {
+
+func validateTerrainShapeWithBudget(id string, shape *terrainShape, budget *terrainShapeBudget) error {
+	return validateTerrainShapeDepth(id, shape, 0, budget)
+}
+
+func validateTerrainShapeDepth(id string, shape *terrainShape, depth int, budget *terrainShapeBudget) error {
 	if depth > 3 {
 		return bizerr.Parameter("布尔源嵌套超限")
 	}
@@ -165,7 +190,7 @@ func validateTerrainShapeDepth(id string, shape *terrainShape, depth int) error 
 		}
 		return nil
 	}
-	if shape == nil || shape.Version != 1 || len([]rune(shape.Name)) > 80 {
+	if shape == nil || shape.Version != 1 || len([]rune(shape.Name)) > 80 || hasDisallowedControlOrBidi(shape.Name) {
 		return bizerr.Parameter("形状描述或版本无效")
 	}
 	if shape.Sampling != "" && (id != "shape-prism" || (shape.Sampling != "faceted" && shape.Sampling != "smooth")) {
@@ -212,19 +237,25 @@ func validateTerrainShapeDepth(id string, shape *terrainShape, depth int) error 
 			if !strings.HasPrefix(operand.PresetID, "shape-") || !validTerrainTransform(operand.Transform) {
 				return bizerr.Parameter("布尔源变换无效")
 			}
-			if err := validateTerrainShapeDepth(operand.PresetID, operand.Shape, depth+1); err != nil {
+			if err := validateTerrainShapeDepth(operand.PresetID, operand.Shape, depth+1, budget); err != nil {
 				return err
 			}
 		}
 	}
 	if shape.ImportSource != nil {
 		source := shape.ImportSource
-		if id != "shape-mesh" || len(source.Name) > 512 || len(source.Base64) > 1398104 {
-			return bizerr.Parameter("导入源超限")
+		if id != "shape-mesh" || !validGlbImportFileName(source.Name) || len(source.Base64) == 0 || len(source.Base64) > 1398104 {
+			return bizerr.Parameter("导入源超限或文件名无效")
 		}
-		bytes, err := base64.StdEncoding.DecodeString(source.Base64)
-		if err != nil || len(bytes) < 12 || string(bytes[:4]) != "glTF" {
+		decoded, err := base64.StdEncoding.Strict().DecodeString(source.Base64)
+		if err != nil {
 			return bizerr.Parameter("GLB源文件无效")
+		}
+		if err := budget.consumeImportSource(len(decoded)); err != nil {
+			return err
+		}
+		if err := validateTerrainGlbPayload(decoded); err != nil {
+			return err
 		}
 	}
 	// 新增可选参数与前端默认值一致，已有形状文档无需重写。
@@ -344,7 +375,7 @@ func validateTerrainShapeDepth(id string, shape *terrainShape, depth int) error 
 		}
 	}
 	if id == "shape-extrude" {
-		if err := validateShapePolygon(shape.Profile, shape.Holes); err != nil {
+		if err := validateShapePolygonWithBudget(shape.Profile, shape.Holes, budget); err != nil {
 			return err
 		}
 		if p["ridge"] > 0 {
@@ -387,7 +418,7 @@ func validateTerrainShapeDepth(id string, shape *terrainShape, depth int) error 
 		}
 	}
 	if id == "shape-mesh" {
-		return validateTerrainShapeMesh(shape.Mesh)
+		return validateTerrainShapeMeshWithBudget(shape.Mesh, budget)
 	}
 	if shape.Mesh != nil {
 		return bizerr.Parameter("基础形状不能携带网格")
@@ -395,11 +426,111 @@ func validateTerrainShapeDepth(id string, shape *terrainShape, depth int) error 
 	return nil
 }
 
+// 校验导入源文件名：与前端 128 码元上限一致，禁止路径分隔符与控制字符，强制 .glb 后缀。
+func validGlbImportFileName(name string) bool {
+	if name == "" || strings.TrimSpace(name) != name ||
+		len(utf16.Encode([]rune(name))) > maxImportSourceNameUTF16 ||
+		hasDisallowedControlOrBidi(name) ||
+		strings.ContainsAny(name, `/\:*?"<>|`) {
+		return false
+	}
+	return len(name) > 4 && strings.HasSuffix(strings.ToLower(name), ".glb")
+}
+
+// 校验 GLB v2 容器头部、块边界与 JSON 元数据，拒绝任意二进制托管与外部 URI 引用。
+func validateTerrainGlbPayload(data []byte) error {
+	invalid := func() error { return bizerr.Parameter("GLB源文件无效") }
+	if len(data) < 20 || len(data) > maxImportSourceDecodedBytes {
+		return invalid()
+	}
+	if binary.LittleEndian.Uint32(data[0:4]) != glbMagicHeader ||
+		binary.LittleEndian.Uint32(data[4:8]) != 2 ||
+		binary.LittleEndian.Uint32(data[8:12]) != uint32(len(data)) {
+		return invalid()
+	}
+	jsonLen := uint64(binary.LittleEndian.Uint32(data[12:16]))
+	jsonType := binary.LittleEndian.Uint32(data[16:20])
+	if jsonType != glbChunkTypeJSON || jsonLen == 0 || jsonLen%4 != 0 || 20+jsonLen > uint64(len(data)) {
+		return invalid()
+	}
+	var binLen uint64
+	offset := 20 + jsonLen
+	if offset < uint64(len(data)) {
+		if offset+8 > uint64(len(data)) {
+			return invalid()
+		}
+		binLen = uint64(binary.LittleEndian.Uint32(data[offset : offset+4]))
+		binType := binary.LittleEndian.Uint32(data[offset+4 : offset+8])
+		if binType != glbChunkTypeBin || binLen%4 != 0 || offset+8+binLen != uint64(len(data)) {
+			return invalid()
+		}
+	}
+	rawJSON := bytes.TrimRight(data[20:20+jsonLen], " ")
+	if len(rawJSON) == 0 || rawJSON[0] != '{' {
+		return invalid()
+	}
+	var metadata struct {
+		Asset struct {
+			Version string `json:"version"`
+		} `json:"asset"`
+		Animations         []json.RawMessage `json:"animations"`
+		Skins              []json.RawMessage `json:"skins"`
+		Images             []json.RawMessage `json:"images"`
+		Textures           []json.RawMessage `json:"textures"`
+		ExtensionsRequired []string          `json:"extensionsRequired"`
+		ExtensionsUsed     []string          `json:"extensionsUsed"`
+		Buffers            []struct {
+			URI        string `json:"uri"`
+			ByteLength int64  `json:"byteLength"`
+		} `json:"buffers"`
+		Nodes []struct {
+			Camera *int `json:"camera"`
+		} `json:"nodes"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(rawJSON))
+	if err := decoder.Decode(&metadata); err != nil || ensureJsonEnd(decoder) != nil {
+		return invalid()
+	}
+	if !strings.HasPrefix(metadata.Asset.Version, "2.") {
+		return invalid()
+	}
+	if len(metadata.Animations) > 0 || len(metadata.Skins) > 0 ||
+		len(metadata.Images) > 0 || len(metadata.Textures) > 0 ||
+		len(metadata.ExtensionsRequired) > 0 {
+		return invalid()
+	}
+	for _, extension := range metadata.ExtensionsUsed {
+		if extension != "KHR_materials_unlit" {
+			return invalid()
+		}
+	}
+	for index, buffer := range metadata.Buffers {
+		if strings.TrimSpace(buffer.URI) != "" || buffer.ByteLength < 0 ||
+			(index == 0 && uint64(buffer.ByteLength) > binLen) ||
+			(index > 0 && buffer.ByteLength > 0) {
+			return invalid()
+		}
+	}
+	for _, node := range metadata.Nodes {
+		if node.Camera != nil {
+			return invalid()
+		}
+	}
+	return nil
+}
+
 // 检查网格所有数组，防止发布后加载越界。
 func validateTerrainShapeMesh(mesh *terrainShapeMesh) error {
+	return validateTerrainShapeMeshWithBudget(mesh, nil)
+}
+
+func validateTerrainShapeMeshWithBudget(mesh *terrainShapeMesh, budget *terrainShapeBudget) error {
 	invalid := func() error { return bizerr.Parameter("静态网格数据无效或超出预算") }
 	if mesh == nil || len(mesh.Positions) < 9 || len(mesh.Positions) > 60000 || len(mesh.Positions)%3 != 0 || len(mesh.Indices) < 3 || len(mesh.Indices) > 90000 || len(mesh.Indices)%3 != 0 {
 		return invalid()
+	}
+	if err := budget.consumeMesh(len(mesh.Positions)/3, len(mesh.Indices)); err != nil {
+		return err
 	}
 	for _, v := range mesh.Positions {
 		if math.IsNaN(v) || math.IsInf(v, 0) || math.Abs(v) > 1000 {
@@ -414,11 +545,14 @@ func validateTerrainShapeMesh(mesh *terrainShapeMesh) error {
 	if (mesh.Normals != nil && len(mesh.Normals) != len(mesh.Positions)) || (mesh.UVs != nil && len(mesh.UVs) != len(mesh.Positions)/3*2) {
 		return invalid()
 	}
-	for _, values := range [][]float64{mesh.Normals, mesh.UVs} {
-		for _, v := range values {
-			if math.IsNaN(v) || math.IsInf(v, 0) {
-				return invalid()
-			}
+	for _, v := range mesh.Normals {
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Abs(v) > maxShapeMeshNormalAbs {
+			return invalid()
+		}
+	}
+	for _, v := range mesh.UVs {
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Abs(v) > maxShapeMeshUVAbs {
+			return invalid()
 		}
 	}
 	return nil
@@ -427,7 +561,9 @@ func validateTerrainShapeMesh(mesh *terrainShapeMesh) error {
 // 校验关节角度、轴、关键帧与行程，拒绝无界动画。
 func validateShapeRig(rig *terrainShapeRig) error {
 	invalid := func() error { return bizerr.Parameter("刚性机构描述无效") }
-	if rig.ID == "" || len(rig.ID) > 128 || len(rig.Parent) > 128 || rig.Parent == rig.ID || len(rig.Axis) != 3 || len(rig.Pivot) != 3 {
+	if rig.ID == "" || strings.TrimSpace(rig.ID) != rig.ID || len(rig.ID) > 128 || hasDisallowedControlOrBidi(rig.ID) ||
+		len(rig.Parent) > 128 || (rig.Parent != "" && (strings.TrimSpace(rig.Parent) != rig.Parent || hasDisallowedControlOrBidi(rig.Parent))) ||
+		rig.Parent == rig.ID || len(rig.Axis) != 3 || len(rig.Pivot) != 3 {
 		return invalid()
 	}
 	if rig.Interactive != nil && (rig.Kind != "hinge" || rig.Parent != "") {
@@ -461,6 +597,61 @@ func validateShapeRig(rig *terrainShapeRig) error {
 	for i, key := range rig.Keys {
 		if key.Time < 0 || key.Time > 120 || key.Value < rig.Min || key.Value > rig.Max || (i > 0 && key.Time <= rig.Keys[i-1].Time) {
 			return invalid()
+		}
+	}
+	return nil
+}
+
+// 校验单个组合体或预制体内部的刚性机构唯一性、父节点存在性、无环性与深度上限。
+func validateShapeRigHierarchy(rigs []*terrainShapeRig) error {
+	if len(rigs) == 0 {
+		return nil
+	}
+	nodes := make(map[string]*terrainShapeRig, len(rigs))
+	for _, rig := range rigs {
+		if rig == nil {
+			continue
+		}
+		if _, exists := nodes[rig.ID]; exists {
+			return bizerr.Parameter("刚性机构节点身份重复")
+		}
+		nodes[rig.ID] = rig
+	}
+	state := make(map[string]uint8, len(nodes))
+	depth := make(map[string]int, len(nodes))
+	chain := make([]string, 0, 16)
+	for id, start := range nodes {
+		if state[id] == 2 {
+			continue
+		}
+		chain = chain[:0]
+		baseDepth := 0
+		for current := start; current != nil; {
+			if state[current.ID] == 1 {
+				return bizerr.Parameter("刚性机构父子关系成环")
+			}
+			if state[current.ID] == 2 {
+				baseDepth = depth[current.ID]
+				break
+			}
+			state[current.ID] = 1
+			chain = append(chain, current.ID)
+			if current.Parent == "" {
+				break
+			}
+			parent, exists := nodes[current.Parent]
+			if !exists {
+				return bizerr.Parameter("刚性机构父节点不存在")
+			}
+			current = parent
+		}
+		for i, nodeID := range chain {
+			nodeDepth := baseDepth + (len(chain) - i)
+			if nodeDepth > maxShapeRigDepth {
+				return bizerr.Parameter("刚性机构父子层级超过上限")
+			}
+			depth[nodeID] = nodeDepth
+			state[nodeID] = 2
 		}
 	}
 	return nil

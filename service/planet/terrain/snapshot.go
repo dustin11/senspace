@@ -17,7 +17,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// PublishedMeta 仅包含 ETag 判定与快照寻址所需的轻量列，避免每次读库扫描 2 MiB longtext。
+// PublishedMeta 仅包含 ETag 判定与快照寻址所需的轻量列，避免每次读库扫描大体积 longtext。
 type PublishedMeta struct {
 	SchemaVersion int
 	Revision      int64

@@ -29,10 +29,10 @@ import (
 const (
 	// 当前支持的地形状态结构版本。
 	currentSchemaVersion = 10
-	// 单个地形状态允许的最大字节数。
-	maxStateBytes = 2 * 1024 * 1024
-	// MaxSaveRequestBodyBytes 限制地形发布 HTTP 请求体上限，为外层信封预留 64 KiB。
-	MaxSaveRequestBodyBytes = maxStateBytes + 64*1024
+	// 单个地形状态允许的最大字节数（8 MiB）。
+	maxStateBytes = 8 * 1024 * 1024
+	// MaxSaveRequestBodyBytes 限制地形发布 HTTP 请求体上限，为外层信封预留 256 KiB。
+	MaxSaveRequestBodyBytes = maxStateBytes + 256*1024
 	// 单个星球允许的平台记录上限。
 	maxPlatforms = 128
 	// 单个星球允许的高度块总量（含平台高度场与山面笔刷）。

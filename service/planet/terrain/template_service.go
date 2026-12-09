@@ -30,10 +30,10 @@ import (
 const (
 	// TemplateSchemaVersion 当前地块模板包协议版本（与前端 TerrainTemplatePackage.schemaVersion 对齐）。
 	TemplateSchemaVersion = 1
-	// MaxTemplatePackageBytes 单个地块模板包 JSON 字节上限。
+	// MaxTemplatePackageBytes 单个地块模板包 JSON 字节上限（8 MiB）。
 	MaxTemplatePackageBytes = maxStateBytes
 	// MaxSaveTemplateRequestBodyBytes 发布地块模板 HTTP 请求体上限。
-	MaxSaveTemplateRequestBodyBytes = MaxTemplatePackageBytes + 64*1024
+	MaxSaveTemplateRequestBodyBytes = MaxTemplatePackageBytes + 256*1024
 
 	TemplateLicenseViewOnly  = "view-only"
 	TemplateLicenseUseOnly   = "use-only"
@@ -216,7 +216,7 @@ func ValidateTemplatePackage(expectedId string, raw json.RawMessage) (*Validated
 		return nil, bizerr.Parameter("模板 ID 仅允许小写字母开头与数字／连字符，长度 1~64")
 	}
 	if len(raw) == 0 || len(raw) > MaxTemplatePackageBytes {
-		return nil, bizerr.Parameter("地块模板包为空或超过 2 MiB 上限")
+		return nil, bizerr.Parameter(fmt.Sprintf("地块模板包为空或超过 %d MiB 上限", MaxTemplatePackageBytes/(1024*1024)))
 	}
 
 	var env templatePackageEnvelope
@@ -365,7 +365,7 @@ func ValidateTemplatePackage(expectedId string, raw json.RawMessage) (*Validated
 	}
 	normalized := compacted.Bytes()
 	if len(normalized) > MaxTemplatePackageBytes {
-		return nil, bizerr.Parameter("地块模板包超过 2 MiB 上限")
+		return nil, bizerr.Parameter(fmt.Sprintf("地块模板包超过 %d MiB 上限", MaxTemplatePackageBytes/(1024*1024)))
 	}
 	sum := sha256.Sum256(normalized)
 	return &ValidatedTemplatePackage{
@@ -566,7 +566,7 @@ func IncrementTemplateUseCount(id string) {
 
 // ReadTemplatePackageFallback 读取并解压预压缩模板包 API 信封，供非 Nginx 直连兜底。
 func ReadTemplatePackageFallback(fullPath string) ([]byte, error) {
-	return snapshot.ReadGzip(fullPath, int64(MaxTemplatePackageBytes+64*1024))
+	return snapshot.ReadGzip(fullPath, int64(MaxTemplatePackageBytes+256*1024))
 }
 
 // SaveTemplate 由已登录创作者发布或更新地块模板：校验内容、原子落盘预压缩包、写入 MySQL 轻量索引并即时清理旧版。

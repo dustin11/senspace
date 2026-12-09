@@ -10,8 +10,8 @@ import (
 	"senspace/pkg/bizerr"
 )
 
-// 限制一次校验需要展开的物件 JSON 字节数。
-const maxExpandedObjectBytes = 8 << 20
+// 限制一次校验需要展开的物件 JSON 字节数（16 MiB，与前端 MAX_OBJECT_BYTES 对齐）。
+const maxExpandedObjectBytes = 16 << 20
 
 // 大型地形状态中替代内联物件列表的压缩载荷。
 type terrainObjectBlock struct {

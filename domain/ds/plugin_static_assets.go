@@ -29,6 +29,22 @@ func PlanetMomentsRoot() string {
 	return filepath.Join("runtime", "planet-moments")
 }
 
+// PlanetTerrainSnapshotsRoot 返回星球地形与道路预压缩快照目录（供 Nginx internal 直出）。
+func PlanetTerrainSnapshotsRoot() string {
+	if base := strings.TrimSpace(setting.Config.App.RuntimeRootPath); base != "" {
+		return filepath.Join(base, "planet-terrain")
+	}
+	return filepath.Join("runtime", "planet-terrain")
+}
+
+// TerrainTemplatesRoot 返回地块模板包预压缩目录（禁止外部裸目录枚举，仅经后端鉴权或受控预览直出）。
+func TerrainTemplatesRoot() string {
+	if base := strings.TrimSpace(setting.Config.App.RuntimeRootPath); base != "" {
+		return filepath.Join(base, "terrain-templates")
+	}
+	return filepath.Join("runtime", "terrain-templates")
+}
+
 // 插件实例资源目录。
 func PluginAssetInstanceDir(scope PluginAssetScope) string {
 	return filepath.Join(append([]string{PluginAssetsRoot()}, scope.StaticPathParts()...)...)

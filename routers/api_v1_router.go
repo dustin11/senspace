@@ -96,6 +96,14 @@ func SetupApiV1Router(router *gin.Engine) {
 		planetTerrainPublicRouter.GET("/:planetId/terrain", terrain_api.GetPublished)
 		planetTerrainPublicRouter.GET("/:planetId/roads", road_api.GetPublished)
 	}
+	terrainTemplatePublicRouter := router.Group(
+		"/api/v1/terrain-templates",
+		middleware.RateLimit(120, 40, middleware.RateLimitByIP),
+	)
+	{
+		terrainTemplatePublicRouter.GET("", terrain_api.ListTemplates)
+		terrainTemplatePublicRouter.GET("/:id/preview", terrain_api.GetTemplatePreview)
+	}
 
 	// 需要认证的 API 路由
 	apiRouter := router.Group("/api/v1", middleware.Auth())
@@ -233,6 +241,15 @@ func SetupApiV1Router(router *gin.Engine) {
 	{
 		planetTerrainRouter.PUT("/:planetId/terrain", context.WithAppContext(terrain_api.SavePublished))
 		planetTerrainRouter.PUT("/:planetId/roads", context.WithAppContext(road_api.SavePublished))
+	}
+	terrainTemplateRouter := apiRouter.Group(
+		"/terrain-templates",
+		middleware.RateLimit(30, 10, middleware.RateLimitByUserOrIP),
+	)
+	{
+		terrainTemplateRouter.GET("/:id/package", context.WithAppContext(terrain_api.GetTemplatePackage))
+		terrainTemplateRouter.POST("", context.WithAppContext(terrain_api.SaveTemplate))
+		terrainTemplateRouter.DELETE("/:id", context.WithAppContext(terrain_api.DeleteTemplate))
 	}
 
 }

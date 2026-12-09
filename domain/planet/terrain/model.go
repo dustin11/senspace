@@ -25,5 +25,5 @@ func (Document) TableName() string {
 
 // Tables 返回 planet/terrain 领域需要迁移的表。
 func Tables() []interface{} {
-	return []interface{}{&Document{}}
+	return []interface{}{&Document{}, &Template{}}
 }

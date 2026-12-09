@@ -121,6 +121,14 @@ type roadState struct {
 	Edges []roadEdge `json:"edges"`
 }
 
+// ValidateState 校验并规范化道路网络状态（供发布与地块模板校验共用）。
+func ValidateState(raw json.RawMessage) (json.RawMessage, error) {
+	if len(raw) == 0 || len(raw) > maxStateBytes {
+		return nil, bizerr.Parameter("道路状态格式无效")
+	}
+	return validateState(raw)
+}
+
 // GetPublished 公开读取一个星球当前发布的道路网络。
 func GetPublished(planetId int) (*DocumentResponse, error) {
 	if planetId <= 0 {
@@ -204,7 +212,10 @@ func SavePublished(
 	if err != nil {
 		return nil, err
 	}
-	return mapDocument(saved), nil
+	response := mapDocument(saved)
+	// 发布成功后立即原子落盘道路预压缩快照并即时清理旧版本；写入失败不阻断发布，公开读取可自愈。
+	_ = WritePublishedSnapshot(planetId, response)
+	return response, nil
 }
 
 // RemovePlatformAnchorsTx 在地形删除事务中级联移除平台道路锚点。

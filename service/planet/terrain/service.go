@@ -75,7 +75,7 @@ const (
 	maxTerrainVariantSeed = 2_147_483_647
 )
 
-// 允许发布的地形物件预设。
+// 允许发布的地形物件预设（植物与模型包预设分别由 plant_catalog.go 与 model_catalog.go 自动注入）。
 var terrainObjectPresetIds = map[string]struct{}{
 	"shape-box": {}, "shape-wedge": {}, "shape-corner": {}, "shape-frustum": {}, "shape-prism": {}, "shape-pipe": {}, "shape-arc": {}, "shape-dome": {}, "shape-capsule": {}, "shape-extrude": {}, "shape-sweep": {}, "shape-lathe": {}, "shape-loft": {}, "shape-roof": {}, "shape-mesh": {},
 	"moss-patch":          {}, // 保留已发布的旧地衣资源。
@@ -85,93 +85,16 @@ var terrainObjectPresetIds = map[string]struct{}{
 	"rock-ridge":          {},
 	"rock-jointed-pillar": {},
 	"pebble-rock":         {},
-	// 带有固定安装原点的画中地标与复用建筑构件。
-	"storybook-valley-girl":       {},
-	"storybook-valley-cat":        {},
-	"storybook-tower-room":        {},
-	"storybook-ring-gallery":      {},
-	"storybook-flagstones":        {},
-	"storybook-windmill-roots":    {},
-	"storybook-castle-crag":       {},
-	"storybook-airship-envelope":  {},
-	"storybook-old-oak":           {},
-	"storybook-oak-leaves":        {},
-	"storybook-ridges":            {},
-	"storybook-cloudbank":         {},
-	"storybook-bridge-masonry":    {},
-	"storybook-meadow":            {},
-	"storybook-hip-tiles":         {},
-	"storybook-tiled-roof":        {},
-	"storybook-porch-tiles":       {},
-	"storybook-tiled-spire":       {},
-	"storybook-veranda-roof":      {},
-	"storybook-copper-spire":      {},
-	"storybook-stone-arch":        {},
-	"storybook-cottage-joinery":   {},
-	"storybook-masonry":           {},
-	"storybook-roses":             {},
-	"storybook-wisteria":          {},
-	"storybook-window-flowers":    {},
-	"storybook-flower-tub":        {},
-	"storybook-clock-case":        {},
-	"storybook-clock-bay":         {},
-	"storybook-clock-shop-bay":    {},
-	"storybook-clock-casement":    {},
-	"storybook-clock-book-window": {},
-	"storybook-clock-shop-window": {},
-	"storybook-clock-shutter":     {},
-	"storybook-clock-belfry":      {},
-	"storybook-clock-bell-roof":   {},
-	"storybook-clock-canopy":      {},
-	"storybook-clock-flowerbox":   {},
-	"storybook-clock-daisybox":    {},
-	"storybook-clock-bough":       {},
-	"storybook-clock-footing":     {},
-	"storybook-clock-finial":      {},
-	"storybook-clock-chalkboard":  {},
-	"storybook-clock-ivy":         {},
-	"storybook-clock-shop-roof":   {},
-	"storybook-clock-dormer-roof": {},
-	"storybook-clock-festoon":     {},
-	"storybook-window-dressing":   {},
-	"storybook-bakery-display":    {},
-	"storybook-bakery-sign":       {},
-	"storybook-clock-face":        {},
-	"box":                         {},
-	"sphere":                      {},
-	"cylinder":                    {},
-	"cone":                        {},
-	"wedge":                       {},
-	"frustum":                     {},
-	"octagonal-prism":             {},
-	"torus":                       {},
-	"pyramid":                     {},
-	"arch":                        {},
-
-	"storybook-clock-bay-ground":          {},
-	"storybook-clock-book-bay":            {},
-	"storybook-clock-shop-eave":           {},
-	"storybook-clock-belfry-passage":      {},
-	"storybook-clock-belfry-passage-roof": {},
-
-	"storybook-glasshouse-bay":            {},
-	"storybook-glasshouse-fan":            {},
-	"storybook-glasshouse-portal":         {},
-	"storybook-glasshouse-pendant":        {},
-	"storybook-glasshouse-flowerbed":      {},
-	"storybook-glasshouse-lantern":        {},
-	"storybook-glasshouse-urn":            {},
-	"storybook-glasshouse-steps":          {},
-	"storybook-glasshouse-orchids":        {},
-	"storybook-glasshouse-vault":          {},
-	"storybook-glasshouse-ribs":           {},
-	"storybook-glasshouse-apron":          {},
-	"storybook-glasshouse-apron-ribs":     {},
-	"storybook-glasshouse-rose":           {},
-	"storybook-glasshouse-wisteria":       {},
-	"storybook-glasshouse-hydrangea":      {},
-	"storybook-glasshouse-palm":           {},
-	"storybook-glasshouse-flowering-tree": {},
+	"box":                 {},
+	"sphere":              {},
+	"cylinder":            {},
+	"cone":                {},
+	"wedge":               {},
+	"frustum":             {},
+	"octagonal-prism":     {},
+	"torus":               {},
+	"pyramid":             {},
+	"arch":                {},
 }
 
 // 植物资源身份；仅木本资源可按枝叶规则承载贴附。
@@ -213,8 +136,19 @@ type terrainValleyPlacement struct {
 	Scale  float64   `json:"scale"`
 }
 
+// terrainPlatformTheme 保存通用地块主题扩展配置，兼容旧存档的 storybook 字段。
+type terrainPlatformTheme struct {
+	Id            string                        `json:"id"`
+	Placement     *terrainValleyPlacement       `json:"placement,omitempty"`
+	Params        map[string]float64            `json:"params,omitempty"`
+	Environment   *terrainPlatformEnvironment   `json:"environment,omitempty"`
+	DefaultCamera *terrainPlatformDefaultCamera `json:"defaultCamera,omitempty"`
+}
+
 type terrainPlatform struct {
-	Storybook   *terrainValleyPlacement `json:"storybook,omitempty"`
+	Theme        *terrainPlatformTheme   `json:"theme,omitempty"`
+	SurfaceBlend *terrainSurfaceBlend    `json:"surfaceBlend,omitempty"`
+	Storybook    *terrainValleyPlacement `json:"storybook,omitempty"`
 	Id          string                  `json:"id"`
 	Kind        string                  `json:"kind"`
 	MaterialId  string                  `json:"materialId"`
@@ -321,6 +255,7 @@ type terrainHeightField struct {
 	ZeroCode        int                  `json:"zeroCode"`
 	Chunks          []terrainHeightChunk `json:"chunks"`
 	Lakes           []terrainLake        `json:"lakes,omitempty"`
+	Rivers          []terrainRiver       `json:"rivers,omitempty"`
 }
 
 // terrainVegetationPatchSurface 绑定具体平台或实际命中的组合成员。
@@ -562,7 +497,13 @@ func SavePublished(
 	if err != nil {
 		return nil, err
 	}
-	return terrainResponseWithObjects(mapDocument(saved))
+	response, err := terrainResponseWithObjects(mapDocument(saved))
+	if err != nil {
+		return nil, err
+	}
+	// 发布成功后立即原子落盘预压缩快照并清理旧版本；快照写入失败不影响数据库发布成功，后续公开读取可自愈。
+	_ = WritePublishedSnapshot(planetId, response)
+	return response, nil
 }
 
 // findRemovedPlatformIds 比较前后状态，只返回本次真正删除的平台。
@@ -677,6 +618,12 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 		}
 		if v := platform.Storybook; v != nil && (len(v.Center) != 2 || math.Abs(v.Center[0]) > 10000 || math.Abs(v.Center[1]) > 10000 || v.Scale < 0.22 || v.Scale > 1) {
 			return nil, bizerr.Parameter("山谷安装标架无效")
+		}
+		if err := validateTerrainPlatformTheme(platform.Theme); err != nil {
+			return nil, err
+		}
+		if err := validateTerrainSurfaceBlend(platform.SurfaceBlend); err != nil {
+			return nil, err
 		}
 		totalHeightChunks += len(platform.HeightField.Chunks)
 		if totalHeightChunks > maxTotalHeightChunks {
@@ -1476,6 +1423,9 @@ func validateTerrainHeightField(field terrainHeightField) error {
 		return bizerr.Parameter("地形高度场启用状态无效")
 	}
 	if err := validateTerrainLakes(field.Lakes); err != nil {
+		return err
+	}
+	if err := validateTerrainRivers(field.Rivers); err != nil {
 		return err
 	}
 	usedKeys := make(map[string]struct{}, len(field.Chunks))

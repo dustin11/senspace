@@ -2,12 +2,15 @@ package terrain
 
 import "testing"
 
-// TestDocumentTableName 锁定 planet 表前缀。
+// TestDocumentTableName 锁定 planet 表前缀与迁移清单。
 func TestDocumentTableName(t *testing.T) {
 	if tableName := (Document{}).TableName(); tableName != "pla_terrain_document" {
-		t.Fatalf("unexpected table name: %s", tableName)
+		t.Fatalf("unexpected document table name: %s", tableName)
 	}
-	if len(Tables()) != 1 {
+	if tableName := (Template{}).TableName(); tableName != "pla_terrain_template" {
+		t.Fatalf("unexpected template table name: %s", tableName)
+	}
+	if len(Tables()) != 2 {
 		t.Fatalf("unexpected terrain table count: %d", len(Tables()))
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"math"
 	"regexp"
 
-	planet_surface "senspace/domain/planet/surface"
 	"senspace/pkg/bizerr"
 )
 
@@ -74,7 +73,7 @@ func validateSurfaceBlendBand(band *terrainSurfaceBlendBand) error {
 	if band == nil {
 		return nil
 	}
-	if !planet_surface.IsMaterialID(band.MaterialId) {
+	if !IsAllowedSurfaceMaterialID(band.MaterialId) {
 		return bizerr.Parameter("地表混色高度层材质无效")
 	}
 	if len(band.Range) != 2 ||
@@ -94,11 +93,11 @@ func validateTerrainSurfaceBlend(blend *terrainSurfaceBlend) error {
 	if blend == nil {
 		return nil
 	}
-	if blend.Base != "" && !planet_surface.IsMaterialID(blend.Base) {
+	if blend.Base != "" && !IsAllowedSurfaceMaterialID(blend.Base) {
 		return bizerr.Parameter("地表混色基础材质无效")
 	}
 	if s := blend.Steep; s != nil {
-		if !planet_surface.IsMaterialID(s.MaterialId) {
+		if !IsAllowedSurfaceMaterialID(s.MaterialId) {
 			return bizerr.Parameter("地表混色陡坡材质无效")
 		}
 		if len(s.SlopeRange) != 2 ||
@@ -118,7 +117,7 @@ func validateTerrainSurfaceBlend(blend *terrainSurfaceBlend) error {
 		return err
 	}
 	if w := blend.WaterEdge; w != nil {
-		if !planet_surface.IsMaterialID(w.MaterialId) {
+		if !IsAllowedSurfaceMaterialID(w.MaterialId) {
 			return bizerr.Parameter("地表混色水边材质无效")
 		}
 		if !isFiniteBetween(w.BandWidth, 0.2, 64) {

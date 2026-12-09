@@ -78,6 +78,32 @@ func WriteRawGzipAtomic(dir, fileName string, raw []byte) (int, error) {
 	return len(raw), nil
 }
 
+// WriteRawBinaryAtomic 将校验后的二进制资产（GLB/KTX2/WebP/PNG/JPG）原子落盘，使用 0755/0644 权限供 Nginx internal 直出。
+func WriteRawBinaryAtomic(dir, fileName string, raw []byte) (int, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return 0, err
+	}
+	target := filepath.Join(dir, filepath.Base(fileName))
+	tmp := target + "." + randomSuffix() + ".tmp"
+	file, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return 0, err
+	}
+	_, err = file.Write(raw)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		return 0, err
+	}
+	if err := os.Rename(tmp, target); err != nil {
+		_ = os.Remove(tmp)
+		return 0, err
+	}
+	return len(raw), nil
+}
+
 // ReadGzip 读取并解压受限字节上限的 gzip 快照文件（用于非 Nginx 直连兜底）。
 func ReadGzip(path string, maxBytes int64) ([]byte, error) {
 	file, err := os.Open(path)
@@ -99,8 +125,7 @@ func Exists(path string) bool {
 	return err == nil && !info.IsDir()
 }
 
-// PruneOldFiles 在发布成功后即时清理同一目录下的过期快照：
-// 始终保留 keepFileName；超出 maxKeep 上限或超过 grace 宽限期的旧文件立即删除。
+// PruneOldFiles 在发布成功后即时清理同一目录下的过期 .json.gz 快照。
 func PruneOldFiles(
 	dir string,
 	prefix string,
@@ -108,12 +133,37 @@ func PruneOldFiles(
 	grace time.Duration,
 	maxKeep int,
 ) int {
-	return pruneOldFilesAt(dir, prefix, keepFileName, grace, maxKeep, time.Now())
+	return PruneOldFilesWithSuffix(dir, prefix, ".json.gz", keepFileName, grace, maxKeep)
+}
+
+// PruneOldFilesWithSuffix 在发布成功后即时清理同一目录下匹配前缀与后缀的过期版本文件：
+// suffix 为空时匹配除 .tmp 外的所有文件；始终保留 keepFileName，超出 maxKeep 或宽限期的旧文件立即删除。
+func PruneOldFilesWithSuffix(
+	dir string,
+	prefix string,
+	suffix string,
+	keepFileName string,
+	grace time.Duration,
+	maxKeep int,
+) int {
+	return pruneOldFilesWithSuffixAt(dir, prefix, suffix, keepFileName, grace, maxKeep, time.Now())
 }
 
 func pruneOldFilesAt(
 	dir string,
 	prefix string,
+	keepFileName string,
+	grace time.Duration,
+	maxKeep int,
+	now time.Time,
+) int {
+	return pruneOldFilesWithSuffixAt(dir, prefix, ".json.gz", keepFileName, grace, maxKeep, now)
+}
+
+func pruneOldFilesWithSuffixAt(
+	dir string,
+	prefix string,
+	suffix string,
 	keepFileName string,
 	grace time.Duration,
 	maxKeep int,
@@ -157,7 +207,7 @@ func pruneOldFilesAt(
 			}
 			continue
 		}
-		if !strings.HasSuffix(name, ".json.gz") {
+		if suffix != "" && !strings.HasSuffix(name, suffix) {
 			continue
 		}
 		others = append(others, candidate{name: name, modTime: info.ModTime()})
@@ -186,6 +236,11 @@ func CanAccelRedirect(c *gin.Context) bool {
 	return strings.Contains(strings.ToLower(c.GetHeader("Accept-Encoding")), "gzip")
 }
 
+// CanAccelRedirectRaw 判断当前请求是否经过支持 X-Accel-Redirect 的 Nginx（用于 GLB/KTX2/图片等二进制文件直发）。
+func CanAccelRedirectRaw(c *gin.Context) bool {
+	return c.GetHeader(AccelHeader) == "1"
+}
+
 // SendAccelRedirect 下发 X-Accel-Redirect 让 Nginx 零拷贝直发预压缩 JSON 快照。
 func SendAccelRedirect(c *gin.Context, internalURL, etag, cacheControl string) {
 	if etag != "" {
@@ -196,6 +251,23 @@ func SendAccelRedirect(c *gin.Context, internalURL, etag, cacheControl string) {
 	}
 	c.Header("Vary", "Accept-Encoding")
 	c.Header("Content-Type", "application/json; charset=utf-8")
+	c.Header("X-Accel-Redirect", internalURL)
+	c.Status(http.StatusOK)
+	c.Abort()
+}
+
+// SendAccelRedirectBinary 下发 X-Accel-Redirect 让 Nginx 零拷贝直发二进制地形资产（GLB/KTX2/WebP/PNG/JPEG）。
+func SendAccelRedirectBinary(c *gin.Context, internalURL, contentType, etag, cacheControl string) {
+	if etag != "" {
+		c.Header("ETag", etag)
+	}
+	if cacheControl != "" {
+		c.Header("Cache-Control", cacheControl)
+	}
+	if contentType != "" {
+		c.Header("Content-Type", contentType)
+	}
+	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("X-Accel-Redirect", internalURL)
 	c.Status(http.StatusOK)
 	c.Abort()

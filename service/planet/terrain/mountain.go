@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"math"
 
-	planet_surface "senspace/domain/planet/surface"
 	"senspace/pkg/bizerr"
 )
 
@@ -157,7 +156,7 @@ func validateTerrainMountains(mountains []terrainMountain) error {
 			!valid(m.Rotation, -math.Pi*8, math.Pi*8) || m.Seed < 0 || m.Seed > 2147483647 ||
 			!valid(m.Sediment, 0, 2) || !valid(m.Grass, 0, 2) || !valid(m.Gravel, 0, 2) || !valid(m.Erosion, 0, 2) ||
 			(m.Material != "" && m.Material != "alpine-rock" && m.Material != "blue-snow") ||
-			(m.Texture != "" && m.Texture != "alpine-rock" && !planet_surface.IsMaterialID(m.Texture)) ||
+			(m.Texture != "" && m.Texture != "alpine-rock" && !IsAllowedSurfaceMaterialID(m.Texture)) ||
 			(m.Profile != "" && m.Profile != "boulder" && m.Profile != "alpine") || len(m.Branches) > 6 {
 			return bizerr.Parameter("山地参数无效")
 		}
@@ -260,8 +259,8 @@ func validateTerrainSculpt(ledges []terrainMountainLedge, caves []terrainMountai
 		if !valid(cave.X, -4, 4) || !valid(cave.Z, -4, 4) || !valid(cave.Height, .01, 1.25) ||
 			!valid(cave.Radius, .04, .65) || !valid(cave.Aspect, .35, 1.5) || !valid(cave.Depth, minimumDepth, maximumDepth) ||
 			!valid(cave.Rotation, -math.Pi*8, math.Pi*8) || !valid(cave.Pitch, -math.Pi/2, math.Pi/2) ||
-			(cave.Texture != "" && !planet_surface.IsMaterialID(cave.Texture)) ||
-			(cave.FloorTexture != "" && cave.FloorTexture != "rock" && !planet_surface.IsMaterialID(cave.FloorTexture)) {
+			(cave.Texture != "" && !IsAllowedSurfaceMaterialID(cave.Texture)) ||
+			(cave.FloorTexture != "" && cave.FloorTexture != "rock" && !IsAllowedSurfaceMaterialID(cave.FloorTexture)) {
 			return bizerr.Parameter("洞穴参数无效")
 		}
 	}

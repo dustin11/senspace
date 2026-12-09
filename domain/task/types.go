@@ -24,4 +24,6 @@ const (
 	TypePublish Type = "publish"
 	// 铸造任务。
 	TypeMint Type = "mint"
+	// 动态地形资产优化任务（gltfpack 三档 LOD 自动减面与 KTX2 压缩）。
+	TypeTerrainAssetOptimize Type = "terrain_asset_optimize"
 )

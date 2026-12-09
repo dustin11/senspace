@@ -16,7 +16,6 @@ import (
 	"unicode/utf8"
 
 	"senspace/domain"
-	planet_surface "senspace/domain/planet/surface"
 	terrain_domain "senspace/domain/planet/terrain"
 	"senspace/domain/sys"
 	"senspace/pkg/app/security"
@@ -607,7 +606,7 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 		if platform.Kind != "platform" {
 			return nil, bizerr.Parameter("地形平台kind无效")
 		}
-		if !planet_surface.IsMaterialID(platform.MaterialId) {
+		if !IsAllowedSurfaceMaterialID(platform.MaterialId) {
 			return nil, bizerr.Parameter("地形平台材质无效")
 		}
 		if err := validateTerrainRecordId(platform.Id, usedIds); err != nil {
@@ -667,11 +666,11 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 		if object.Kind != "object" {
 			return nil, bizerr.Parameter("地形物件kind无效")
 		}
-		if _, exists := terrainObjectPresetIds[object.PresetId]; !exists {
+		if !IsAllowedObjectPresetID(object.PresetId) {
 			return nil, bizerr.Parameter("地形物件预设无效")
 		}
 		if object.MaterialId != "" {
-			if !planet_surface.IsMaterialID(object.MaterialId) {
+			if !IsAllowedSurfaceMaterialID(object.MaterialId) {
 				return nil, bizerr.Parameter("地形物件纹理无效")
 			}
 		}
@@ -863,11 +862,11 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 
 // validateTerrainPrefabPart 校验预制体内部的可实例化部件。
 func validateTerrainPrefabPart(partIndex int, part terrainPrefabPart, partCount int, parts []terrainPrefabPart, budget *terrainShapeBudget) error {
-	if _, exists := terrainObjectPresetIds[part.PresetId]; !exists {
+	if !IsAllowedObjectPresetID(part.PresetId) {
 		return bizerr.Parameter("地形预制体部件预设无效")
 	}
 	if part.MaterialId != "" {
-		if !planet_surface.IsMaterialID(part.MaterialId) {
+		if !IsAllowedSurfaceMaterialID(part.MaterialId) {
 			return bizerr.Parameter("地形预制体部件纹理无效")
 		}
 	}
@@ -1400,7 +1399,7 @@ func validateFence(fence *terrainFence) error {
 	if _, exists := fenceModelIds[fence.ModelId]; !exists {
 		return bizerr.Parameter("地形围栏模型无效")
 	}
-	if !planet_surface.IsFenceMaterialID(fence.MaterialId) {
+	if !IsAllowedSurfaceMaterialID(fence.MaterialId) {
 		return bizerr.Parameter("地形围栏纹理无效")
 	}
 	return nil

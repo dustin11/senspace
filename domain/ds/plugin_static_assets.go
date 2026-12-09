@@ -45,6 +45,14 @@ func TerrainTemplatesRoot() string {
 	return filepath.Join("runtime", "terrain-templates")
 }
 
+// TerrainAssetsRoot 返回动态地形模型与贴图资产目录（经后端校验入库，Nginx internal 零拷贝直出）。
+func TerrainAssetsRoot() string {
+	if base := strings.TrimSpace(setting.Config.App.RuntimeRootPath); base != "" {
+		return filepath.Join(base, "terrain-assets")
+	}
+	return filepath.Join("runtime", "terrain-assets")
+}
+
 // 插件实例资源目录。
 func PluginAssetInstanceDir(scope PluginAssetScope) string {
 	return filepath.Join(append([]string{PluginAssetsRoot()}, scope.StaticPathParts()...)...)

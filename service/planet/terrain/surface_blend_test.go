@@ -34,7 +34,7 @@ func TestValidateSurfaceBlendAndEnvironmentDesertOasis(t *testing.T) {
 				"base": "sand",
 				"steep": { "materialId": "warm-rockscape", "slopeRange": [0.22, 0.52], "strata": 0.65, "strength": 0.95 },
 				"highland": { "materialId": "loess", "range": [8.0, 16.0], "strength": 0.5 },
-				"lowland": { "materialId": "yellow-pebble", "range": [-2.0, 1.4], "strength": 0.75 },
+				"lowland": { "materialId": "yellow-stone", "range": [-2.0, 1.4], "strength": 0.75 },
 				"waterEdge": { "materialId": "grass", "bandWidth": 6.5, "maxHeightAboveWater": 1.4, "strength": 0.9 },
 				"shadeTint": { "sun": "#f2cf94", "shadow": "#b8764a", "strength": 0.35 },
 				"windRipple": { "direction": 0.45, "wavelength": 1.4, "strength": 0.4 },
@@ -63,10 +63,20 @@ func TestValidateSurfaceBlendAndEnvironmentDesertOasis(t *testing.T) {
 	if err != nil {
 		t.Fatalf("desert oasis surfaceBlend + environment should be valid: %v", err)
 	}
-	for _, token := range []string{`"surfaceBlend"`, `"warm-rockscape"`, `"windRipple"`, `"sparkle"`, `"skyHorizon":"#f5d7a3"`, `"defaultCamera"`} {
+	for _, token := range []string{`"surfaceBlend"`, `"warm-rockscape"`, `"yellow-stone"`, `"windRipple"`, `"sparkle"`, `"skyHorizon":"#f5d7a3"`, `"defaultCamera"`} {
 		if !strings.Contains(string(normalized), token) {
 			t.Fatalf("expected %s preserved in normalized state: %s", token, normalized)
 		}
+	}
+
+	// 已更名的黄石材质应在旧存档读入时映射到规范 ID。
+	legacyState := strings.Replace(desertState, `"yellow-stone"`, `"yellow-pebble"`, 1)
+	migrated, err := validateState(json.RawMessage(legacyState))
+	if err != nil {
+		t.Fatalf("legacy material aliases should normalize cleanly: %v", err)
+	}
+	if !strings.Contains(string(migrated), `"yellow-stone"`) || strings.Contains(string(migrated), `"yellow-pebble"`) {
+		t.Fatalf("expected legacy yellow-pebble rewritten to yellow-stone: %s", migrated)
 	}
 
 	invalidCases := map[string]string{

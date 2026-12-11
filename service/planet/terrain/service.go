@@ -602,10 +602,12 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 	shapeBudget := &terrainShapeBudget{}
 	totalHeightChunks := 0
 	totalRoadTunnelSections := 0
-	for _, platform := range envelope.Platforms {
+	for platformIndex := range envelope.Platforms {
+		platform := &envelope.Platforms[platformIndex]
 		if platform.Kind != "platform" {
 			return nil, bizerr.Parameter("地形平台kind无效")
 		}
+		platform.MaterialId = normalizeSurfaceMaterialID(platform.MaterialId)
 		if !IsAllowedSurfaceMaterialID(platform.MaterialId) {
 			return nil, bizerr.Parameter("地形平台材质无效")
 		}
@@ -662,7 +664,8 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 		}
 		platformIds[platform.Id] = struct{}{}
 	}
-	for _, object := range envelope.Objects {
+	for objectIndex := range envelope.Objects {
+		object := &envelope.Objects[objectIndex]
 		if object.Kind != "object" {
 			return nil, bizerr.Parameter("地形物件kind无效")
 		}
@@ -670,6 +673,7 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 			return nil, bizerr.Parameter("地形物件预设无效")
 		}
 		if object.MaterialId != "" {
+			object.MaterialId = normalizeSurfaceMaterialID(object.MaterialId)
 			if !IsAllowedSurfaceMaterialID(object.MaterialId) {
 				return nil, bizerr.Parameter("地形物件纹理无效")
 			}
@@ -786,7 +790,8 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 			return nil, bizerr.Parameter("地形预制体部件数量无效")
 		}
 		var prefabRigs []*terrainShapeRig
-		for partIndex, part := range prefab.Parts {
+		for partIndex := range prefab.Parts {
+			part := &prefab.Parts[partIndex]
 			if err := validateTerrainPrefabPart(partIndex, part, len(prefab.Parts), prefab.Parts, shapeBudget); err != nil {
 				return nil, err
 			}
@@ -861,11 +866,12 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 }
 
 // validateTerrainPrefabPart 校验预制体内部的可实例化部件。
-func validateTerrainPrefabPart(partIndex int, part terrainPrefabPart, partCount int, parts []terrainPrefabPart, budget *terrainShapeBudget) error {
+func validateTerrainPrefabPart(partIndex int, part *terrainPrefabPart, partCount int, parts []terrainPrefabPart, budget *terrainShapeBudget) error {
 	if !IsAllowedObjectPresetID(part.PresetId) {
 		return bizerr.Parameter("地形预制体部件预设无效")
 	}
 	if part.MaterialId != "" {
+		part.MaterialId = normalizeSurfaceMaterialID(part.MaterialId)
 		if !IsAllowedSurfaceMaterialID(part.MaterialId) {
 			return bizerr.Parameter("地形预制体部件纹理无效")
 		}
@@ -1399,6 +1405,7 @@ func validateFence(fence *terrainFence) error {
 	if _, exists := fenceModelIds[fence.ModelId]; !exists {
 		return bizerr.Parameter("地形围栏模型无效")
 	}
+	fence.MaterialId = normalizeSurfaceMaterialID(fence.MaterialId)
 	if !IsAllowedSurfaceMaterialID(fence.MaterialId) {
 		return bizerr.Parameter("地形围栏纹理无效")
 	}

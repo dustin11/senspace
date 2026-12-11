@@ -107,6 +107,11 @@ func IsAllowedObjectPresetID(id string) bool {
 	return isDynamicAssetReady(id, AssetKindModel)
 }
 
+// normalizeSurfaceMaterialID 将历史材质标识归一化为当前规范 ID，保证旧存档平滑升级。
+func normalizeSurfaceMaterialID(id string) string {
+	return planet_surface.NormalizeMaterialID(id)
+}
+
 // IsAllowedSurfaceMaterialID 校验地表／物件材质：先查内置静态目录，再按需校验 pla_terrain_asset 动态贴图。
 func IsAllowedSurfaceMaterialID(id string) bool {
 	if planet_surface.IsMaterialID(id) {

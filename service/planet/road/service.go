@@ -388,6 +388,7 @@ func validateRoadState(state *roadState) error {
 			return bizerr.Parameter("存在重复道路段")
 		}
 		edgePairs[pair] = struct{}{}
+		edge.StyleId = planet_surface.NormalizeMaterialID(edge.StyleId)
 		if !planet_surface.IsMaterialID(edge.StyleId) {
 			return bizerr.Parameter("道路样式无效")
 		}
@@ -458,6 +459,7 @@ func validateFence(fence *roadFence) error {
 	if _, exists := fenceModelIds[fence.ModelId]; !exists {
 		return bizerr.Parameter("道路围栏模型无效")
 	}
+	fence.MaterialId = planet_surface.NormalizeMaterialID(fence.MaterialId)
 	if !planet_surface.IsFenceMaterialID(fence.MaterialId) {
 		return bizerr.Parameter("道路围栏纹理无效")
 	}

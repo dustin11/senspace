@@ -147,9 +147,13 @@ func validateTerrainMountains(mountains []terrainMountain) error {
 	}
 	ids := make(map[string]struct{})
 	valid := func(n, low, high float64) bool { return !math.IsNaN(n) && !math.IsInf(n, 0) && n >= low && n <= high }
-	for _, m := range mountains {
+	for mountainIndex := range mountains {
+		m := &mountains[mountainIndex]
 		if err := validateTerrainRecordId(m.Id, ids); err != nil {
 			return err
+		}
+		if m.Texture != "" && m.Texture != "alpine-rock" {
+			m.Texture = normalizeSurfaceMaterialID(m.Texture)
 		}
 		if m.Version != 1 || len(m.Center) != 2 || !valid(m.Center[0], -10000, 10000) || !valid(m.Center[1], -10000, 10000) ||
 			!valid(m.Radius, .5, 500) || !valid(m.Height, .2, 1000) ||
@@ -228,9 +232,16 @@ func validateTerrainSculpt(ledges []terrainMountainLedge, caves []terrainMountai
 		return bizerr.Parameter("每个地形部位最多雕刻 8 处洞穴")
 	}
 	valid := func(value, min, max float64) bool { return value >= min && value <= max }
-	for _, cave := range caves {
+	for caveIndex := range caves {
+		cave := &caves[caveIndex]
 		if err := validateTerrainRecordId(cave.Id, ids); err != nil {
 			return err
+		}
+		if cave.Texture != "" {
+			cave.Texture = normalizeSurfaceMaterialID(cave.Texture)
+		}
+		if cave.FloorTexture != "" && cave.FloorTexture != "rock" {
+			cave.FloorTexture = normalizeSurfaceMaterialID(cave.FloorTexture)
 		}
 		minimumDepth, maximumDepth := .08, 2.0
 		if cave.Path != nil {

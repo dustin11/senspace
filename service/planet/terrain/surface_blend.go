@@ -73,6 +73,7 @@ func validateSurfaceBlendBand(band *terrainSurfaceBlendBand) error {
 	if band == nil {
 		return nil
 	}
+	band.MaterialId = normalizeSurfaceMaterialID(band.MaterialId)
 	if !IsAllowedSurfaceMaterialID(band.MaterialId) {
 		return bizerr.Parameter("地表混色高度层材质无效")
 	}
@@ -93,10 +94,14 @@ func validateTerrainSurfaceBlend(blend *terrainSurfaceBlend) error {
 	if blend == nil {
 		return nil
 	}
-	if blend.Base != "" && !IsAllowedSurfaceMaterialID(blend.Base) {
-		return bizerr.Parameter("地表混色基础材质无效")
+	if blend.Base != "" {
+		blend.Base = normalizeSurfaceMaterialID(blend.Base)
+		if !IsAllowedSurfaceMaterialID(blend.Base) {
+			return bizerr.Parameter("地表混色基础材质无效")
+		}
 	}
 	if s := blend.Steep; s != nil {
+		s.MaterialId = normalizeSurfaceMaterialID(s.MaterialId)
 		if !IsAllowedSurfaceMaterialID(s.MaterialId) {
 			return bizerr.Parameter("地表混色陡坡材质无效")
 		}
@@ -117,6 +122,7 @@ func validateTerrainSurfaceBlend(blend *terrainSurfaceBlend) error {
 		return err
 	}
 	if w := blend.WaterEdge; w != nil {
+		w.MaterialId = normalizeSurfaceMaterialID(w.MaterialId)
 		if !IsAllowedSurfaceMaterialID(w.MaterialId) {
 			return bizerr.Parameter("地表混色水边材质无效")
 		}

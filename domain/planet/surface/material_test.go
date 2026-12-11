@@ -15,8 +15,8 @@ func TestIsMaterialID(t *testing.T) {
 		"mud",
 		"sand",
 		"moss",
-		"pebble",
-		"yellow-pebble",
+		"river-pebble",
+		"yellow-stone",
 		"mossy-flagstone",
 		"trail-fieldstone",
 		"jade",
@@ -39,8 +39,16 @@ func TestIsMaterialID(t *testing.T) {
 			t.Fatalf("expected %q to be a material id", id)
 		}
 	}
-	if IsMaterialID("stone") {
-		t.Fatal("removed road style must not be a material id")
+	for _, removed := range []string{"stone", "pebble", "stone-paver", "yellow-pebble"} {
+		if IsMaterialID(removed) {
+			t.Fatalf("removed or renamed material %q must not be a canonical material id", removed)
+		}
+	}
+	if got := NormalizeMaterialID("yellow-pebble"); got != "yellow-stone" {
+		t.Fatalf("expected legacy yellow-pebble -> yellow-stone, got %q", got)
+	}
+	if got := NormalizeMaterialID("river-pebble"); got != "river-pebble" {
+		t.Fatalf("expected canonical river-pebble unchanged, got %q", got)
 	}
 }
 

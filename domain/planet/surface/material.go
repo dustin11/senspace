@@ -27,6 +27,19 @@ func init() {
 	}
 }
 
+// legacyMaterialIDAliases 将已更名的旧材质标识自动归一化为规范标识，确保旧存档平滑迁移。
+var legacyMaterialIDAliases = map[string]string{
+	"yellow-pebble": "yellow-stone",
+}
+
+// NormalizeMaterialID 把历史材质标识映射为规范标识；其余标识原样返回。
+func NormalizeMaterialID(id string) string {
+	if canonical, exists := legacyMaterialIDAliases[id]; exists {
+		return canonical
+	}
+	return id
+}
+
 // IsMaterialID 判断纹理是否为地形和道路都允许持久化的表面纹理。
 func IsMaterialID(id string) bool {
 	_, exists := materialIDs[id]

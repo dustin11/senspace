@@ -346,6 +346,7 @@ func ValidateTemplatePackage(expectedId string, raw json.RawMessage) (*Validated
 	if matRaw, ok := platformObj["materialId"]; ok {
 		_ = json.Unmarshal(matRaw, &defaultMaterialId)
 	}
+	defaultMaterialId = normalizeSurfaceMaterialID(defaultMaterialId)
 	if defaultMaterialId == "" {
 		defaultMaterialId = "grass"
 	}

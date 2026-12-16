@@ -80,6 +80,40 @@ func TestValidateState(t *testing.T) {
 		}
 	})
 
+	t.Run("accepts v5 viaPoints, fence params, hub anchors, and hubs", func(t *testing.T) {
+		raw := json.RawMessage(`{
+			"nodes":[
+				{"id":"n1","anchor":{"kind":"hub","hubId":"hub-1","boundaryParam":1.25},"tangentMode":"auto","width":2.4},
+				{"id":"n2","anchor":{"kind":"surface","surfaceId":"terrain","regionId":"p1","surfacePoint":[6,0,2],"heightReference":"platform","normalOffset":0},"tangentMode":"auto","width":2.4}
+			],
+			"edges":[{
+				"id":"e1","fromNodeId":"n1","toNodeId":"n2",
+				"viaPoints":[
+					{"anchor":{"kind":"surface","surfaceId":"terrain","regionId":"p1","surfacePoint":[3,0,1],"heightReference":"platform","normalOffset":0},"tangentMode":"auto"}
+				],
+				"styleId":"asphalt","surfaceMode":"bridge","shoulderWidth":0.3,"maxGrade":0.35,"elevationOffset":0,
+				"direction":"both","speedLimit":8,"routeModes":["ground","air"],
+				"fence":{"modelId":"timber-rail","materialId":"wood"},
+				"fenceStartParam":0.15,"fenceEndParam":0.85
+			}],
+			"hubs":[{
+				"id":"hub-1",
+				"anchor":{"kind":"surface","surfaceId":"terrain","regionId":"p1","surfacePoint":[0,0,0],"normalOffset":0},
+				"shape":{"kind":"circle","radius":3},
+				"styleId":"wood","surfaceMode":"terrain-blend","deckThickness":0.25
+			}]
+		}`)
+		state, err := validateState(raw)
+		if err != nil {
+			t.Fatalf("validate v5 road state: %v", err)
+		}
+		for _, want := range []string{`"viaPoints"`, `"fenceStartParam":0.15`, `"fenceEndParam":0.85`, `"hubs"`, `"kind":"hub"`} {
+			if !strings.Contains(string(state), want) {
+				t.Fatalf("expected %s in normalized v5 state, got %s", want, state)
+			}
+		}
+	})
+
 	tests := map[string]string{
 		"unknown field":     `{"nodes":[],"edges":[],"mesh":[]}`,
 		"removed style":     strings.Replace(string(valid), `"styleId":"asphalt"`, `"styleId":"stone"`, 1),
@@ -89,7 +123,10 @@ func TestValidateState(t *testing.T) {
 		"mixed anchor":      `{"nodes":[{"id":"a","anchor":{"kind":"surface","surfaceId":"desk","surfacePoint":[0,0,0],"side":"outside"},"tangentMode":"auto","width":1}],"edges":[]}`,
 		"control id":        `{"nodes":[{"id":"a\u0000b","anchor":{"kind":"frame","frameId":"planet","localPoint":[0,0,0]},"tangentMode":"auto","width":1}],"edges":[]}`,
 		"duplicate mode":    `{"nodes":[{"id":"a","anchor":{"kind":"frame","frameId":"planet","localPoint":[0,0,0]},"tangentMode":"auto","width":1},{"id":"b","anchor":{"kind":"frame","frameId":"planet","localPoint":[1,0,0]},"tangentMode":"auto","width":1}],"edges":[{"id":"e","fromNodeId":"a","toNodeId":"b","styleId":"asphalt","surfaceMode":"auto","shoulderWidth":0,"maxGrade":0.1,"direction":"both","speedLimit":1,"routeModes":["air","air"]}]}`,
-		"invalid elevation": strings.Replace(string(valid), `"elevationOffset":0.75`, `"elevationOffset":1001`, 1),
+		"invalid elevation":    strings.Replace(string(valid), `"elevationOffset":0.75`, `"elevationOffset":1001`, 1),
+		"invalid hub anchor":   `{"nodes":[{"id":"a","anchor":{"kind":"hub","hubId":"h1"},"tangentMode":"auto","width":1}],"edges":[]}`,
+		"invalid fence params": strings.Replace(string(valid), `"elevationOffset":0.75`, `"elevationOffset":0,"fenceStartParam":0.8,"fenceEndParam":0.2`, 1),
+		"invalid via anchor":   strings.Replace(string(valid), `"elevationOffset":0.75`, `"elevationOffset":0,"viaPoints":[{"anchor":{"kind":"connector","connectorId":"door:outside"}}]`, 1),
 	}
 	for name, raw := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -141,7 +178,7 @@ func TestMapLegacyDocument(t *testing.T) {
 
 // 旧道路只升级普通节点；门接口、拓扑和已升级文档的自定义宽度保持不变。
 func TestMapDocumentRoadWidths(t *testing.T) {
-	for _, version := range []int{1, 2, 3, 4} {
+	for _, version := range []int{1, 2, 3, 4, 5} {
 		t.Run(strconv.Itoa(version), func(t *testing.T) {
 			original := roadState{
 				Nodes: []roadNode{
@@ -172,7 +209,7 @@ func TestMapDocumentRoadWidths(t *testing.T) {
 			if !reflect.DeepEqual(actual, original) {
 				t.Fatalf("unexpected road state: %+v", actual)
 			}
-			if response.SchemaVersion != 4 || response.Revision != 7 || document.StateJson != string(state) {
+			if response.SchemaVersion != currentSchemaVersion || response.Revision != 7 || document.StateJson != string(state) {
 				t.Fatal("migration changed source or optimistic lock revision")
 			}
 			hash = sha256.Sum256(response.State)

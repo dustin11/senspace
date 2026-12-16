@@ -25,7 +25,7 @@ import (
 
 const (
 	// 当前支持的道路状态结构版本。
-	currentSchemaVersion = 4
+	currentSchemaVersion = 5
 	// 与前端一致的旧道路统一宽度，门接口保留保存值。
 	defaultRoadWidth = 3
 	// 单个道路状态允许的最大字节数。
@@ -36,6 +36,13 @@ const (
 	maxRoadNodes = 2000
 	// 单个星球允许的道路段上限。
 	maxRoadEdges = 2000
+	// 单个星球允许的自定义平台面枢纽上限。
+	maxRoadHubs = 200
+	// 单条道路段允许内置的最大几何拐点数量。
+	maxRoadEdgeViaPoints = 32
+	// 平台面枢纽允许的半径范围（米）。
+	minRoadHubRadius = 0.8
+	maxRoadHubRadius = 24
 	// 道路标识和外部引用的最大长度。
 	maxRoadIdLength = 128
 	// 坐标和切线分量的绝对值上限。
@@ -57,7 +64,7 @@ var fenceModelIds = map[string]struct{}{
 	"brick-wall":        {},
 }
 
-// roadAnchor 保存节点相对活动面、连接口或稳定标架的位置。
+// roadAnchor 保存节点相对活动面、连接口、平台枢纽或稳定标架的位置。
 type roadAnchor struct {
 	Kind            string    `json:"kind"`
 	SurfaceId       string    `json:"surfaceId,omitempty"`
@@ -69,6 +76,38 @@ type roadAnchor struct {
 	Side            string    `json:"side,omitempty"`
 	FrameId         string    `json:"frameId,omitempty"`
 	LocalPoint      []float64 `json:"localPoint,omitempty"`
+	HubId           string    `json:"hubId,omitempty"`
+	BoundaryParam   *float64  `json:"boundaryParam,omitempty"`
+}
+
+// roadViaPoint 保存单条道路段内部的轻量几何拐点。
+type roadViaPoint struct {
+	Anchor      roadAnchor `json:"anchor"`
+	Width       *float64   `json:"width,omitempty"`
+	TangentMode string     `json:"tangentMode,omitempty"`
+	TangentIn   []float64  `json:"tangentIn,omitempty"`
+	TangentOut  []float64  `json:"tangentOut,omitempty"`
+}
+
+// roadHubShape 保存平台面枢纽的圆形或圆角矩形轮廓。
+type roadHubShape struct {
+	Kind         string   `json:"kind"`
+	Radius       *float64 `json:"radius,omitempty"`
+	Width        *float64 `json:"width,omitempty"`
+	Depth        *float64 `json:"depth,omitempty"`
+	Yaw          *float64 `json:"yaw,omitempty"`
+	CornerRadius *float64 `json:"cornerRadius,omitempty"`
+}
+
+// roadHub 保存自定义可编辑平台面枢纽记录。
+type roadHub struct {
+	Id            string       `json:"id"`
+	Anchor        roadAnchor   `json:"anchor"`
+	Shape         roadHubShape `json:"shape"`
+	StyleId       string       `json:"styleId"`
+	SurfaceMode   string       `json:"surfaceMode"`
+	DeckThickness *float64     `json:"deckThickness,omitempty"`
+	Fence         *roadFence   `json:"fence,omitempty"`
 }
 
 // roadNode 保存道路拓扑节点和曲线切线。
@@ -98,27 +137,31 @@ type roadFence struct {
 
 // roadEdge 保存两个节点之间的道路与通行参数。
 type roadEdge struct {
-	Id              string     `json:"id"`
-	FromNodeId      string     `json:"fromNodeId"`
-	ToNodeId        string     `json:"toNodeId"`
-	CorridorId      string     `json:"corridorId,omitempty"`
-	TangentFrom     []float64  `json:"tangentFrom,omitempty"`
-	TangentTo       []float64  `json:"tangentTo,omitempty"`
-	StyleId         string     `json:"styleId"`
-	SurfaceMode     string     `json:"surfaceMode"`
-	ShoulderWidth   float64    `json:"shoulderWidth"`
-	MaxGrade        float64    `json:"maxGrade"`
-	ElevationOffset float64    `json:"elevationOffset"`
-	Direction       string     `json:"direction"`
-	SpeedLimit      float64    `json:"speedLimit"`
-	RouteModes      []string   `json:"routeModes"`
-	Fence           *roadFence `json:"fence,omitempty"`
+	Id              string         `json:"id"`
+	FromNodeId      string         `json:"fromNodeId"`
+	ToNodeId        string         `json:"toNodeId"`
+	CorridorId      string         `json:"corridorId,omitempty"`
+	TangentFrom     []float64      `json:"tangentFrom,omitempty"`
+	TangentTo       []float64      `json:"tangentTo,omitempty"`
+	ViaPoints       []roadViaPoint `json:"viaPoints,omitempty"`
+	StyleId         string         `json:"styleId"`
+	SurfaceMode     string         `json:"surfaceMode"`
+	ShoulderWidth   float64        `json:"shoulderWidth"`
+	MaxGrade        float64        `json:"maxGrade"`
+	ElevationOffset float64        `json:"elevationOffset"`
+	Direction       string         `json:"direction"`
+	SpeedLimit      float64        `json:"speedLimit"`
+	RouteModes      []string       `json:"routeModes"`
+	Fence           *roadFence     `json:"fence,omitempty"`
+	FenceStartParam *float64       `json:"fenceStartParam,omitempty"`
+	FenceEndParam   *float64       `json:"fenceEndParam,omitempty"`
 }
 
 // roadState 是道路文档的完整业务状态。
 type roadState struct {
 	Nodes []roadNode `json:"nodes"`
 	Edges []roadEdge `json:"edges"`
+	Hubs  []roadHub  `json:"hubs,omitempty"`
 }
 
 // ValidateState 校验并规范化道路网络状态（供发布与地块模板校验共用）。
@@ -241,17 +284,28 @@ func RemovePlatformAnchorsTx(
 	if err != nil {
 		return fmt.Errorf("decode road state for terrain cascade: %w", err)
 	}
+	removedHubs := make(map[string]struct{})
+	keptHubs := make([]roadHub, 0, len(state.Hubs))
+	for _, hub := range state.Hubs {
+		_, removed := platformIds[hub.Anchor.RegionId]
+		if hub.Anchor.Kind == "surface" && removed {
+			removedHubs[hub.Id] = struct{}{}
+			continue
+		}
+		keptHubs = append(keptHubs, hub)
+	}
 	removedNodes := make(map[string]struct{})
 	keptNodes := make([]roadNode, 0, len(state.Nodes))
 	for _, node := range state.Nodes {
-		_, removed := platformIds[node.Anchor.RegionId]
-		if node.Anchor.Kind == "surface" && removed {
+		_, removedPlatform := platformIds[node.Anchor.RegionId]
+		_, removedHub := removedHubs[node.Anchor.HubId]
+		if (node.Anchor.Kind == "surface" && removedPlatform) || (node.Anchor.Kind == "hub" && removedHub) {
 			removedNodes[node.Id] = struct{}{}
 			continue
 		}
 		keptNodes = append(keptNodes, node)
 	}
-	if len(removedNodes) == 0 {
+	if len(removedNodes) == 0 && len(removedHubs) == 0 {
 		return nil
 	}
 	keptEdges := make([]roadEdge, 0, len(state.Edges))
@@ -264,6 +318,11 @@ func RemovePlatformAnchorsTx(
 	}
 	state.Nodes = keptNodes
 	state.Edges = keptEdges
+	if len(keptHubs) > 0 {
+		state.Hubs = keptHubs
+	} else {
+		state.Hubs = nil
+	}
 	migrateRoadWidths(state, document.SchemaVersion)
 	normalized, err := json.Marshal(state)
 	if err != nil {
@@ -294,7 +353,7 @@ func validateState(raw json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, bizerr.Parameter("道路状态格式无效")
 	}
-	if len(state.Nodes) > maxRoadNodes || len(state.Edges) > maxRoadEdges {
+	if len(state.Nodes) > maxRoadNodes || len(state.Edges) > maxRoadEdges || len(state.Hubs) > maxRoadHubs {
 		return nil, bizerr.Parameter("道路记录超过数量上限")
 	}
 	if err := validateRoadState(state); err != nil {
@@ -302,6 +361,11 @@ func validateState(raw json.RawMessage) (json.RawMessage, error) {
 	}
 	state.Nodes = append([]roadNode{}, state.Nodes...)
 	state.Edges = append([]roadEdge{}, state.Edges...)
+	if len(state.Hubs) == 0 {
+		state.Hubs = nil
+	} else {
+		state.Hubs = append([]roadHub{}, state.Hubs...)
+	}
 	normalized, err := json.Marshal(state)
 	if err != nil {
 		return nil, err
@@ -414,6 +478,15 @@ func validateRoadState(state *roadState) error {
 		if err := validateFence(edge.Fence); err != nil {
 			return err
 		}
+		if err := validateViaPoints(edge.ViaPoints); err != nil {
+			return err
+		}
+		if err := validateFenceParams(edge.FenceStartParam, edge.FenceEndParam); err != nil {
+			return err
+		}
+	}
+	if err := validateHubs(state.Hubs); err != nil {
+		return err
 	}
 	for index := range state.Nodes {
 		node := &state.Nodes[index]
@@ -473,7 +546,8 @@ func validateAnchor(anchor roadAnchor) error {
 		if !validReference(anchor.SurfaceId) || !validVector(anchor.SurfacePoint) ||
 			!finiteInRange(anchor.NormalOffset, -1000, 1000) ||
 			anchor.ConnectorId != "" || anchor.Side != "" ||
-			anchor.FrameId != "" || len(anchor.LocalPoint) != 0 {
+			anchor.FrameId != "" || len(anchor.LocalPoint) != 0 ||
+			anchor.HubId != "" || anchor.BoundaryParam != nil {
 			return bizerr.Parameter("道路表面锚点无效")
 		}
 		if anchor.HeightReference != "" && (anchor.HeightReference != "platform" || anchor.RegionId == "") {
@@ -486,17 +560,118 @@ func validateAnchor(anchor roadAnchor) error {
 		if anchor.HeightReference != "" || !validReference(anchor.ConnectorId) ||
 			(anchor.Side != "" && anchor.Side != "inside" && anchor.Side != "outside") ||
 			anchor.SurfaceId != "" || anchor.RegionId != "" || len(anchor.SurfacePoint) != 0 ||
-			anchor.FrameId != "" || len(anchor.LocalPoint) != 0 {
+			anchor.FrameId != "" || len(anchor.LocalPoint) != 0 ||
+			anchor.HubId != "" || anchor.BoundaryParam != nil {
 			return bizerr.Parameter("道路连接口锚点无效")
 		}
 	case "frame":
 		if anchor.HeightReference != "" || !validReference(anchor.FrameId) || !validVector(anchor.LocalPoint) ||
 			anchor.SurfaceId != "" || anchor.RegionId != "" || len(anchor.SurfacePoint) != 0 ||
-			anchor.ConnectorId != "" || anchor.Side != "" {
+			anchor.ConnectorId != "" || anchor.Side != "" ||
+			anchor.HubId != "" || anchor.BoundaryParam != nil {
 			return bizerr.Parameter("道路标架锚点无效")
+		}
+	case "hub":
+		if anchor.HeightReference != "" || !validReference(anchor.HubId) ||
+			anchor.BoundaryParam == nil || !finiteInRange(*anchor.BoundaryParam, -1000, 1000) ||
+			anchor.SurfaceId != "" || anchor.RegionId != "" || len(anchor.SurfacePoint) != 0 ||
+			anchor.ConnectorId != "" || anchor.Side != "" ||
+			anchor.FrameId != "" || len(anchor.LocalPoint) != 0 {
+			return bizerr.Parameter("道路平台枢纽锚点无效")
 		}
 	default:
 		return bizerr.Parameter("道路锚点类别无效")
+	}
+	return nil
+}
+
+// validateViaPoints 校验道路段内部轻量几何拐点序列。
+func validateViaPoints(viaPoints []roadViaPoint) error {
+	if len(viaPoints) > maxRoadEdgeViaPoints {
+		return bizerr.Parameter("道路段拐点数量超过上限")
+	}
+	for index := range viaPoints {
+		via := &viaPoints[index]
+		if via.Anchor.Kind != "surface" && via.Anchor.Kind != "frame" {
+			return bizerr.Parameter("道路拐点锚点类别无效")
+		}
+		if err := validateAnchor(via.Anchor); err != nil {
+			return err
+		}
+		if via.Width != nil && !finiteInRange(*via.Width, 0.001, 100) {
+			return bizerr.Parameter("道路拐点宽度无效")
+		}
+		if via.TangentMode != "" && via.TangentMode != "auto" && via.TangentMode != "linear" && via.TangentMode != "manual" {
+			return bizerr.Parameter("道路拐点切线模式无效")
+		}
+		if !validOptionalVector(via.TangentIn) || !validOptionalVector(via.TangentOut) {
+			return bizerr.Parameter("道路拐点切线无效")
+		}
+	}
+	return nil
+}
+
+// validateFenceParams 校验可选的分段围栏归一化起止参数。
+func validateFenceParams(startParam, endParam *float64) error {
+	if startParam != nil && !finiteInRange(*startParam, 0, 1) {
+		return bizerr.Parameter("道路围栏起点参数无效")
+	}
+	if endParam != nil && !finiteInRange(*endParam, 0, 1) {
+		return bizerr.Parameter("道路围栏终点参数无效")
+	}
+	if startParam != nil && endParam != nil && *startParam >= *endParam {
+		return bizerr.Parameter("道路围栏起止参数无效")
+	}
+	return nil
+}
+
+// validateHubs 校验自定义可编辑平台面枢纽列表。
+func validateHubs(hubs []roadHub) error {
+	hubIds := make(map[string]struct{}, len(hubs))
+	for index := range hubs {
+		hub := &hubs[index]
+		if err := validateUniqueId(hub.Id, hubIds, "道路平台枢纽"); err != nil {
+			return err
+		}
+		if hub.Anchor.Kind != "surface" && hub.Anchor.Kind != "frame" {
+			return bizerr.Parameter("道路平台枢纽锚点类别无效")
+		}
+		if err := validateAnchor(hub.Anchor); err != nil {
+			return err
+		}
+		switch hub.Shape.Kind {
+		case "circle":
+			if hub.Shape.Radius == nil || !finiteInRange(*hub.Shape.Radius, minRoadHubRadius, maxRoadHubRadius) ||
+				hub.Shape.Width != nil || hub.Shape.Depth != nil || hub.Shape.Yaw != nil || hub.Shape.CornerRadius != nil {
+				return bizerr.Parameter("圆形平台枢纽尺寸无效")
+			}
+		case "rect":
+			if hub.Shape.Width == nil || !finiteInRange(*hub.Shape.Width, minRoadHubRadius*2, maxRoadHubRadius*2) ||
+				hub.Shape.Depth == nil || !finiteInRange(*hub.Shape.Depth, minRoadHubRadius*2, maxRoadHubRadius*2) ||
+				hub.Shape.Yaw == nil || !finiteInRange(*hub.Shape.Yaw, -100, 100) ||
+				hub.Shape.Radius != nil {
+				return bizerr.Parameter("矩形平台枢纽尺寸无效")
+			}
+			if hub.Shape.CornerRadius != nil && !finiteInRange(*hub.Shape.CornerRadius, 0, maxRoadHubRadius) {
+				return bizerr.Parameter("矩形平台枢纽倒圆半径无效")
+			}
+		default:
+			return bizerr.Parameter("平台枢纽轮廓形状无效")
+		}
+		hub.StyleId = planet_surface.NormalizeMaterialID(hub.StyleId)
+		if !planet_surface.IsMaterialID(hub.StyleId) {
+			return bizerr.Parameter("平台枢纽样式无效")
+		}
+		if hub.SurfaceMode != "auto" && hub.SurfaceMode != "conform" &&
+			hub.SurfaceMode != "terrain-blend" && hub.SurfaceMode != "bridge" {
+			return bizerr.Parameter("平台枢纽贴合方式无效")
+		}
+		if hub.DeckThickness != nil && !finiteInRange(*hub.DeckThickness, 0.01, 20) {
+			return bizerr.Parameter("平台枢纽板厚无效")
+		}
+		if err := validateFence(hub.Fence); err != nil {
+			return err
+		}
 	}
 	return nil
 }

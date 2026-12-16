@@ -23,9 +23,11 @@
   "brick",
   "storybook-limewash",
   "storybook-oakwood",
+  "storybook-lightwood",
   "storybook-linen",
   "storybook-shop-paint",
   "storybook-painted-panels",
+  "storybook-clock-gallery",
   "wood",
   "steel"
 ]

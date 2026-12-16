@@ -291,6 +291,8 @@ async function loadStaticEntryExport(sdk, helper, entry, exportName, outDir) {
   };
   const frameworkRootSubpaths = new Set([
     '@senspace/plugin-framework',
+    '@senspace/plugin-framework/pluginMetadata',
+    '@senspace/plugin-framework/surfaceAttachmentProfile',
     '@senspace/plugin-framework/spaceAnchor',
     '@senspace/plugin-framework/spatialProfile',
     '@senspace/plugin-framework/spatialProfileSnapshot',
@@ -445,9 +447,16 @@ async function main() {
     );
   });
 
+  const sdk = await import('./display-prebuilder.mjs');
+  const mode = manifest.resourceProgram?.vehicle;
+  const imports = mode ? sdk.createVehicleImports(mode) : null;
+  const libraries = mode ? sdk.vehicleLibraries : null;
   const sandboxBuildResult = await build({
     entryPoints: [resourceEntryFile],
-    plugins: [createResourceProgramExternalPlugin()],
+    plugins: [...(imports ? [imports] : []), createResourceProgramExternalPlugin()],
+    // 把公共包摘要纳入发布入口哈希，禁止在清单中互换不同版本的依赖。
+    banner: libraries ? { js: `// shared-sha256:${libraries.sha256}\n${libraries[mode]}` } : undefined,
+    minify: true,
     outfile: path.join(outDir, sandboxEntry),
     bundle: true,
     format: 'cjs',
@@ -461,6 +470,13 @@ async function main() {
 
   const runtimeEntryPath = path.join(outDir, sandboxEntry);
   const runtimeEntry = await fs.readFile(runtimeEntryPath);
+  await sdk.writePluginCompressedArtifacts(runtimeEntryPath, runtimeEntry);
+  if (libraries) {
+    const sharedPath = path.join(outDir, 'runtime', `shared-${libraries.sha256}.js`);
+    const content = Buffer.from(libraries.shared);
+    await fs.writeFile(sharedPath, content);
+    await sdk.writePluginCompressedArtifacts(sharedPath, content);
+  }
   const bundleHash = `sha256:${crypto.createHash('sha256').update(runtimeEntry).digest('hex')}`;
   const integrity = `sha384-${crypto.createHash('sha384').update(runtimeEntry).digest('base64')}`;
 
@@ -478,6 +494,7 @@ async function main() {
     runtime: 'resources-v1',
     resourceProgram: {
       entry: sandboxEntry,
+      ...(libraries && { sharedSha256: libraries.sha256 }),
       permissions: resourceConfig.permissions,
     },
     staticAssets,

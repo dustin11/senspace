@@ -29,6 +29,8 @@ func TestIsMaterialID(t *testing.T) {
 		"brick",
 		"storybook-limewash",
 		"storybook-oakwood",
+		"storybook-lightwood",
+		"storybook-clock-gallery",
 		"storybook-linen",
 		"storybook-shop-paint",
 		"storybook-painted-panels",

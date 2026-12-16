@@ -72,6 +72,24 @@ func TestReadRuntimeBuildResultValidatesManifest(t *testing.T) {
 	require.Equal(t, []string{"lodash-es"}, result.BundledDependencies)
 }
 
+func TestReadRuntimeBuildResultValidatesSharedProgram(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "runtime"), 0o755))
+	shared := []byte("const shared = 42;")
+	sum := sha256.Sum256(shared)
+	digest := hex.EncodeToString(sum[:])
+	filename := filepath.Join(dir, "runtime", "shared-"+digest+".js")
+	entry := []byte("// shared-sha256:" + digest + "\nexports.default = shared;")
+	program := &runtimeResourceProgram{SharedSHA256: digest}
+	require.ErrorContains(t, validateSharedProgram(dir, nil, entry), "缺少公共程序摘要")
+	require.ErrorContains(t, validateSharedProgram(dir, program, []byte("other")), "沙箱入口不匹配")
+	require.ErrorContains(t, validateSharedProgram(dir, program, entry), "文件缺失")
+	require.NoError(t, os.WriteFile(filename, []byte("damaged"), 0o644))
+	require.ErrorContains(t, validateSharedProgram(dir, program, entry), "摘要校验失败")
+	require.NoError(t, os.WriteFile(filename, shared, 0o644))
+	require.NoError(t, validateSharedProgram(dir, program, entry))
+}
+
 func TestReadRuntimeBuildResultRejectsInvalidStaticAssetPath(t *testing.T) {
 	outputDir := t.TempDir()
 	runtimeDir := filepath.Join(outputDir, "runtime")

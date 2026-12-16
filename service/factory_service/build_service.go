@@ -1,6 +1,7 @@
 package factory_service
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/sha512"
@@ -69,10 +70,18 @@ type runtimeManifestFile struct {
 	Integrity    string   `json:"integrity"`
 	SandboxEntry string   `json:"sandboxEntry"`
 	StaticAssets []string `json:"staticAssets,omitempty"`
+	// 沙箱程序依赖的公共包信息。
+	ResourceProgram *runtimeResourceProgram `json:"resourceProgram,omitempty"`
 	// 按内容摘要索引的预生成显示缓存。
 	DisplayArtifacts     map[string]runtimeDisplayArtifact `json:"displayArtifacts,omitempty"`
 	ExternalDependencies []runtimeManifestDependency       `json:"externalDependencies"`
 	BundledDependencies  []runtimeManifestDependency       `json:"bundledDependencies"`
+}
+
+// 分包程序由沙箱入口固定公共文件摘要，旧版单文件程序无需此字段。
+type runtimeResourceProgram struct {
+	// 公共程序文件的 SHA-256 十六进制摘要。
+	SharedSHA256 string `json:"sharedSha256,omitempty"`
 }
 
 // 预生成显示产物的位置与完整性。
@@ -458,6 +467,9 @@ func readRuntimeBuildResult(outputDir string, req PluginBuildRequest) (*PluginBu
 	if err := validateRuntimeManifest(manifest, req, actualBundleHash, actualIntegrity); err != nil {
 		return nil, err
 	}
+	if err := validateSharedProgram(outputDir, manifest.ResourceProgram, entryBytes); err != nil {
+		return nil, err
+	}
 	if err := validateRuntimeDisplayArtifacts(outputDir, manifest.DisplayArtifacts); err != nil {
 		return nil, err
 	}
@@ -468,6 +480,40 @@ func readRuntimeBuildResult(outputDir string, req PluginBuildRequest) (*PluginBu
 	result.BundledDependencies = dependencyNames(manifest.BundledDependencies)
 
 	return result, nil
+}
+
+// 校验分包依赖，避免入口校验通过但发布目录缺少对应的公共程序。
+func validateSharedProgram(outputDir string, program *runtimeResourceProgram, entry []byte) error {
+	const prefix = "// shared-sha256:"
+	if program == nil || program.SharedSHA256 == "" {
+		if bytes.HasPrefix(entry, []byte(prefix)) {
+			return fmt.Errorf("运行清单缺少公共程序摘要")
+		}
+		return nil
+	}
+	digest := program.SharedSHA256
+	decoded, err := hex.DecodeString(digest)
+	if err != nil || len(decoded) != sha256.Size || digest != strings.ToLower(digest) ||
+		!bytes.HasPrefix(entry, []byte(prefix+digest+"\n")) {
+		return fmt.Errorf("公共程序摘要与沙箱入口不匹配")
+	}
+	dir := filepath.Join(outputDir, "runtime")
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		return fmt.Errorf("公共程序目录非法")
+	}
+	filename := filepath.Join(dir, "shared-"+digest+".js")
+	if info, err := os.Lstat(filename); err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return fmt.Errorf("公共程序文件缺失或非法")
+	}
+	data, err := os.ReadFile(filename)
+	if err != nil {
+		return fmt.Errorf("读取公共程序失败: %w", err)
+	}
+	sum := sha256.Sum256(data)
+	if hex.EncodeToString(sum[:]) != digest {
+		return fmt.Errorf("公共程序摘要校验失败")
+	}
+	return nil
 }
 
 // 校验预生成产物的相对位置、大小与摘要，同一文件只读取一次。

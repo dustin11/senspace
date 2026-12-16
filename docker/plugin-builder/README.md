@@ -8,12 +8,21 @@ docker build -f senspace/docker/plugin-builder/Dockerfile -t senspace/plugin-bui
 
 镜像先安装前端锁定依赖并执行 `yarn prepare:display-prebuilder`，再将生成工具复制到运行阶段。部署脚本和 ldev 共用此流程，Docker 缓存负责复用未变化的构建步骤。
 
-构建阶段只复制以下四个前端脚本。最终阶段只接收生成工具，不复制前端源码目录、脚本目录或构建阶段的 `node_modules`；需要的共享运行时代码已打包在生成工具中：
+构建阶段使用以下五个前端脚本。最终阶段只接收生成工具，需要的共享运行时代码已打包在工具中。
 
-- `prepare-display-prebuilder.mjs`：打包生成工具。
-- `builtin-artifact-build-plugin.mjs`：生成时替换浏览器产物索引，避免依赖已有产物。
-- `plugin-prebuild-source.mjs`：静态识别插件入口的 `prebuild()`。
-- `plugin-artifact-compression.mjs`：生成插件显示资源的 gzip、Brotli 分发副本。
+- `prepare-display-prebuilder.mjs` 打包生成工具。
+- `resource-program-build.mjs` 生成载具公共程序、地面和飞行控制器，提供与内置插件一致的导入规则。
+- `builtin-artifact-build-plugin.mjs` 生成时替换浏览器产物索引，避免依赖已有产物。
+- `plugin-prebuild-source.mjs` 静态识别插件入口的 `prebuild()`。
+- `plugin-artifact-compression.mjs` 生成程序和显示资源的 gzip、Brotli 分发副本。
+
+## 载具发布包
+
+源清单中的可选字段 `resourceProgram.vehicle` 取值为 `ground` 或 `air`。构建器将对应控制器写入精简后的沙箱入口，另存公共程序为 `runtime/shared-<sha256>.js`。未声明此字段的插件沿用单入口程序。
+
+发布清单的 `resourceProgram.sharedSha256`、入口首行的 `// shared-sha256:<sha256>` 和公共文件内容必须一致。各发布目录保留独立副本，同一页面按摘要复用已校验的源码和正在下载的请求，每个插件仍在自己的沙箱中执行。修改公共程序后需重建构建镜像并重新发布相关插件。旧版本的产物保持不变。
+
+## 显示预构建
 
 `display-prebuilder.mjs` 不纳入 Git。需要本地运行工具时，在前端目录执行 `yarn prepare:display-prebuilder`；本地文件无需复制进镜像构建上下文。
 

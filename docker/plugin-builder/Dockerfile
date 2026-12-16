@@ -16,6 +16,7 @@ RUN node -e "const fs=require('fs'); const pkg=require('./package.json'); const 
 COPY senspace-web/src ./src
 # 只复制生成器及其直接依赖，不引入其余前端脚本。
 COPY senspace-web/scripts/build/prepare-display-prebuilder.mjs \
+     senspace-web/scripts/build/resource-program-build.mjs \
      senspace-web/scripts/build/builtin-artifact-build-plugin.mjs \
      senspace-web/scripts/build/plugin-prebuild-source.mjs \
      senspace-web/scripts/build/plugin-artifact-compression.mjs \

@@ -356,7 +356,7 @@ func ValidateTemplatePackage(expectedId string, raw json.RawMessage) (*Validated
 			Id string `json:"id"`
 		}
 		if json.Unmarshal(themeRaw, &themeStub) == nil {
-			themeId = strings.TrimSpace(themeStub.Id)
+			themeId = NormalizeContinentID(themeStub.Id)
 		}
 	}
 
@@ -647,8 +647,13 @@ func SaveTemplate(
 	}
 
 	dir := templateSnapshotDir(id)
+	referencedAssetIDs := ExtractReferencedAssetIDsFromTerrainJSON(validated.NormalizedJSON)
+	if err := ValidateReferencedAssetsWritableByUser(referencedAssetIDs, user.Id, true); err != nil {
+		return nil, err
+	}
 	var saved terrain_domain.Template
 	var writtenFileName string
+	var orphanAssetIDs []string
 
 	err = domain.Db.Transaction(func(tx *gorm.DB) error {
 		var existing terrain_domain.Template
@@ -705,7 +710,12 @@ func SaveTemplate(
 					UpdatedBy: user.Id,
 				},
 			}
-			return tx.Create(&saved).Error
+			if err := tx.Create(&saved).Error; err != nil {
+				return err
+			}
+			var refErr error
+			orphanAssetIDs, refErr = SyncAssetRefsForTarget(tx, AssetRefTypeTemplate, saved.Id, referencedAssetIDs)
+			return refErr
 		}
 		if findErr != nil {
 			return findErr
@@ -740,6 +750,11 @@ func SaveTemplate(
 		if err := tx.Save(&existing).Error; err != nil {
 			return err
 		}
+		var refErr error
+		orphanAssetIDs, refErr = SyncAssetRefsForTarget(tx, AssetRefTypeTemplate, existing.Id, referencedAssetIDs)
+		if refErr != nil {
+			return refErr
+		}
 		saved = existing
 		return nil
 	})
@@ -750,8 +765,9 @@ func SaveTemplate(
 		return nil, err
 	}
 
-	// 事务提交成功后即时清理旧版本预压缩包（保留最新 + 60s 宽限 + 单模板最多 3 份）。
+	// 事务提交成功后即时清理旧版本预压缩包，并对引用归零的非官方大陆私有资产入队延迟 GC。
 	snapshot.PruneOldFiles(dir, "v1-", saved.PackageFile, snapshot.DefaultPruneGrace, snapshot.DefaultMaxKeep)
+	EnqueueDelayedAssetGC(orphanAssetIDs, DefaultContinentAssetGCGrace)
 
 	entry := mapTemplateIndexEntry(saved)
 	return &TemplatePreviewResponse{
@@ -772,6 +788,7 @@ func DeleteTemplate(id string, user *security.JwtUser) error {
 	if domain.Db == nil {
 		return fmt.Errorf("planet terrain db not initialized")
 	}
+	var orphanAssetIDs []string
 	err := domain.Db.Transaction(func(tx *gorm.DB) error {
 		var existing terrain_domain.Template
 		findErr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
@@ -785,11 +802,17 @@ func DeleteTemplate(id string, user *security.JwtUser) error {
 		if existing.AuthorId != user.Id {
 			return bizerr.Forbidden("只有模板作者可以删除该地块模板")
 		}
-		return tx.Delete(&existing).Error
+		if err := tx.Delete(&existing).Error; err != nil {
+			return err
+		}
+		var refErr error
+		orphanAssetIDs, refErr = SyncAssetRefsForTarget(tx, AssetRefTypeTemplate, id, nil)
+		return refErr
 	})
 	if err != nil {
 		return err
 	}
 	_ = os.RemoveAll(templateSnapshotDir(id))
+	EnqueueDelayedAssetGC(orphanAssetIDs, DefaultContinentAssetGCGrace)
 	return nil
 }

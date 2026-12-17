@@ -223,8 +223,8 @@ func runModelOptimizeForRow(row terrain_domain.Asset, fullInputPath string) erro
 		return fmt.Errorf("%w: %v", task_service.ErrPermanentFailure, err)
 	}
 
-	slug := strings.TrimPrefix(row.Id, DynamicModelPresetPrefix)
-	dir := assetStorageDir(AssetKindModel, slug)
+	slug := assetSlugFromRow(row)
+	dir, relDir := assetStoragePathsForRow(row)
 	keepFiles := map[string]struct{}{}
 
 	newFilePath := row.FilePath
@@ -237,7 +237,7 @@ func runModelOptimizeForRow(row terrain_domain.Asset, fullInputPath string) erro
 		if _, werr := snapshot.WriteRawBinaryAtomic(dir, lod0Name, res.Lod0Bytes); werr != nil {
 			return werr
 		}
-		newFilePath = fmt.Sprintf("%s/%s/%s", AssetKindModel, slug, lod0Name)
+		newFilePath = relDir + "/" + lod0Name
 		newFileBytes = len(res.Lod0Bytes)
 		newContentHash = res.Lod0Hash
 		newTriangles = res.Lod0Triangles
@@ -251,7 +251,7 @@ func runModelOptimizeForRow(row terrain_domain.Asset, fullInputPath string) erro
 		if _, werr := snapshot.WriteRawBinaryAtomic(dir, lod1Name, res.Lod1Bytes); werr != nil {
 			return werr
 		}
-		lod1Path = fmt.Sprintf("%s/%s/%s", AssetKindModel, slug, lod1Name)
+		lod1Path = relDir + "/" + lod1Name
 		keepFiles[lod1Name] = struct{}{}
 	}
 	if len(res.Lod2Bytes) > 0 {
@@ -259,7 +259,7 @@ func runModelOptimizeForRow(row terrain_domain.Asset, fullInputPath string) erro
 		if _, werr := snapshot.WriteRawBinaryAtomic(dir, lod2Name, res.Lod2Bytes); werr != nil {
 			return werr
 		}
-		lod2Path = fmt.Sprintf("%s/%s/%s", AssetKindModel, slug, lod2Name)
+		lod2Path = relDir + "/" + lod2Name
 		keepFiles[lod2Name] = struct{}{}
 	}
 
@@ -289,7 +289,7 @@ func runModelOptimizeForRow(row terrain_domain.Asset, fullInputPath string) erro
 	if err != nil {
 		return err
 	}
-	pruneStaleAssetFiles(dir, slug+"-r", keepFiles, snapshot.DefaultPruneGrace)
+	snapshot.PruneOldFilesKeepSet(dir, slug+"-r", "", keepFiles, snapshot.DefaultPruneGrace, 0)
 	InvalidateDynamicAssetCache(row.Id)
 	return nil
 }
@@ -310,10 +310,13 @@ func runTextureOptimizeForRow(row terrain_domain.Asset, fullInputPath string) er
 		return nil
 	}
 
-	slug := strings.TrimPrefix(row.Id, DynamicTextureMaterialPrefix)
-	dir := assetStorageDir(AssetKindTexture, slug)
+	slug := assetSlugFromRow(row)
+	dir, relDir := assetStoragePathsForRow(row)
 	keepFiles := map[string]struct{}{
 		filepath.Base(row.FilePath): {},
+	}
+	if row.NormalFilePath != "" {
+		keepFiles[filepath.Base(row.NormalFilePath)] = struct{}{}
 	}
 	ktx2RelPath := row.FilePath
 	if !res.AlreadyKtx2 && len(res.Ktx2Bytes) > 0 {
@@ -321,8 +324,28 @@ func runTextureOptimizeForRow(row terrain_domain.Asset, fullInputPath string) er
 		if _, werr := snapshot.WriteRawBinaryAtomic(dir, ktx2Name, res.Ktx2Bytes); werr != nil {
 			return werr
 		}
-		ktx2RelPath = fmt.Sprintf("%s/%s/%s", AssetKindTexture, slug, ktx2Name)
+		ktx2RelPath = relDir + "/" + ktx2Name
 		keepFiles[ktx2Name] = struct{}{}
+	}
+
+	// 若附带了非 KTX2 的法线贴图，以线性色彩空间同步转为 BasisU UASTC KTX2（保留通道精度不破坏法线方向）。
+	normalRelPath := row.NormalFilePath
+	if row.NormalFilePath != "" {
+		normClean := strings.TrimLeft(filepath.ToSlash(row.NormalFilePath), "/")
+		normFull := filepath.Join(ds.TerrainAssetsRoot(), filepath.FromSlash(normClean))
+		normFmt := strings.TrimPrefix(strings.ToLower(filepath.Ext(normClean)), ".")
+		if normFmt == "jpeg" {
+			normFmt = "jpg"
+		}
+		if normFmt != "ktx2" && snapshot.Exists(normFull) {
+			if normRes, nerr := OptimizeTextureToKTX2WithMode(ktxBin, normFull, normFmt, true); nerr == nil && normRes != nil && !normRes.Skipped && len(normRes.Ktx2Bytes) > 0 {
+				normKtxName := assetVariantFileName(slug, row.Revision, row.ContentHash, "normal.uastc.ktx2")
+				if _, nwerr := snapshot.WriteRawBinaryAtomic(dir, normKtxName, normRes.Ktx2Bytes); nwerr == nil {
+					normalRelPath = relDir + "/" + normKtxName
+					keepFiles[normKtxName] = struct{}{}
+				}
+			}
+		}
 	}
 
 	err = domain.Db.Transaction(func(tx *gorm.DB) error {
@@ -335,6 +358,9 @@ func runTextureOptimizeForRow(row terrain_domain.Asset, fullInputPath string) er
 			return nil
 		}
 		current.Ktx2FilePath = ktx2RelPath
+		if normalRelPath != "" {
+			current.NormalFilePath = normalRelPath
+		}
 		current.OptimizeStatus = AssetOptimizeStatusReady
 		current.OptimizeError = ""
 		current.UpdatedAt = time.Now()
@@ -343,7 +369,7 @@ func runTextureOptimizeForRow(row terrain_domain.Asset, fullInputPath string) er
 	if err != nil {
 		return err
 	}
-	pruneStaleAssetFiles(dir, slug+"-r", keepFiles, snapshot.DefaultPruneGrace)
+	snapshot.PruneOldFilesKeepSet(dir, slug+"-r", "", keepFiles, snapshot.DefaultPruneGrace, 0)
 	InvalidateDynamicAssetCache(row.Id)
 	return nil
 }
@@ -431,15 +457,20 @@ func OptimizeModelGLB(gltfpackBin, inputPath string, sourceTriangles int) (*Mode
 	return result, nil
 }
 
-// OptimizeTextureToKTX2 使用 KTX-Software ktx CLI 将 PNG/JPEG/未压缩 KTX2 转码为带 mipmap 的 BasisU UASTC+Zstd KTX2。
+// OptimizeTextureToKTX2 使用 KTX-Software ktx CLI 将 sRGB 底色 PNG/JPEG/未压缩 KTX2 转码为带 mipmap 的 BasisU UASTC+Zstd KTX2。
 func OptimizeTextureToKTX2(ktxBin, inputPath, format string) (*TextureOptimizeResult, error) {
+	return OptimizeTextureToKTX2WithMode(ktxBin, inputPath, format, false)
+}
+
+// OptimizeTextureToKTX2WithMode 支持按 sRGB 底色或 linear 线性法线模式将贴图编码为带 mipmap 的 BasisU UASTC+Zstd KTX2。
+func OptimizeTextureToKTX2WithMode(ktxBin, inputPath, format string, linear bool) (*TextureOptimizeResult, error) {
 	workDir, err := os.MkdirTemp("", "terrain-opt-ktx-*")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(workDir)
 
-	switch format {
+	switch strings.ToLower(strings.TrimSpace(format)) {
 	case "ktx2":
 		raw, err := os.ReadFile(inputPath)
 		if err != nil {
@@ -486,10 +517,16 @@ func OptimizeTextureToKTX2(ktxBin, inputPath, format string) (*TextureOptimizeRe
 			}
 		}
 		outPath := filepath.Join(workDir, "out.ktx2")
+		vkFormat := "R8G8B8A8_SRGB"
+		tfName := "srgb"
+		if linear {
+			vkFormat = "R8G8B8A8_UNORM"
+			tfName = "linear"
+		}
 		if err := runToolCommand(
 			ktxBin, "create",
-			"--format", "R8G8B8A8_SRGB",
-			"--assign-tf", "srgb",
+			"--format", vkFormat,
+			"--assign-tf", tfName,
 			"--generate-mipmap",
 			"--encode", "uastc",
 			"--uastc-quality", "2",
@@ -575,31 +612,4 @@ func truncateOptimizeErr(err error) string {
 		return msg[:500]
 	}
 	return msg
-}
-
-func pruneStaleAssetFiles(dir, prefix string, keepNames map[string]struct{}, grace time.Duration) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
-	now := time.Now()
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
-		if _, keep := keepNames[name]; keep {
-			continue
-		}
-		if !strings.HasPrefix(name, prefix) {
-			continue
-		}
-		info, statErr := entry.Info()
-		if statErr != nil {
-			continue
-		}
-		if now.Sub(info.ModTime()) > grace {
-			_ = os.Remove(filepath.Join(dir, name))
-		}
-	}
 }

@@ -47,6 +47,8 @@ type EnqueueRequest struct {
 	Priority int
 	// 最大重试次数。
 	MaxRetry int
+	// 可选延迟执行时间；非空时在到达该时间前不会被 worker 抢占。
+	NotBefore *time.Time
 }
 
 // Handler 任务执行函数。
@@ -119,6 +121,7 @@ func Enqueue(req EnqueueRequest) (*task.AsyncTask, error) {
 				ResultJson:    "{}",
 				DedupeKey:     normalized.DedupeKey,
 				SourceVersion: normalized.SourceVersion,
+				NextRetryAt:   normalized.NotBefore,
 			}
 			return tx.Create(&current).Error
 		}
@@ -133,7 +136,7 @@ func Enqueue(req EnqueueRequest) (*task.AsyncTask, error) {
 			"priority":         normalized.Priority,
 			"max_retry":        normalized.MaxRetry,
 			"source_version":   normalized.SourceVersion,
-			"next_retry_at":    nil,
+			"next_retry_at":    normalized.NotBefore,
 			"lease_owner":      "",
 			"lease_expires_at": nil,
 		}
@@ -154,7 +157,7 @@ func Enqueue(req EnqueueRequest) (*task.AsyncTask, error) {
 		current.SourceVersion = normalized.SourceVersion
 		current.LeaseOwner = ""
 		current.LeaseExpiresAt = nil
-		current.NextRetryAt = nil
+		current.NextRetryAt = normalized.NotBefore
 		return tx.Model(&task.AsyncTask{}).
 			Where("id = ?", current.Id).
 			Updates(updates).Error
@@ -318,6 +321,7 @@ type normalizedEnqueueRequest struct {
 	PayloadJson   string
 	Priority      int
 	MaxRetry      int
+	NotBefore     *time.Time
 }
 
 func normalizeEnqueueRequest(req EnqueueRequest) (normalizedEnqueueRequest, error) {
@@ -360,6 +364,7 @@ func normalizeEnqueueRequest(req EnqueueRequest) (normalizedEnqueueRequest, erro
 		PayloadJson:   payloadJson,
 		Priority:      priority,
 		MaxRetry:      maxRetry,
+		NotBefore:     req.NotBefore,
 	}, nil
 }
 

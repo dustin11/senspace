@@ -19,8 +19,12 @@ const (
 	MaxTerrainModelAssetBytes = 8 * 1024 * 1024
 	// MaxTerrainTextureAssetBytes 单个动态贴图字节上限（4 MiB）。
 	MaxTerrainTextureAssetBytes = 4 * 1024 * 1024
-	// MaxUploadAssetRequestBodyBytes 上传动态资产 multipart HTTP 请求体上限。
-	MaxUploadAssetRequestBodyBytes = MaxTerrainModelAssetBytes + 256*1024
+	// MaxTerrainDataAssetBytes 单个大陆私有辅助数据文件字节上限（2 MiB）。
+	MaxTerrainDataAssetBytes = 2 * 1024 * 1024
+	// MaxTerrainAssetMetaBytes 资产扩展元数据 JSON 上限（64 KiB）。
+	MaxTerrainAssetMetaBytes = 64 * 1024
+	// MaxUploadAssetRequestBodyBytes 上传动态资产 multipart HTTP 请求体上限（支持底色 + 法线双贴图）。
+	MaxUploadAssetRequestBodyBytes = MaxTerrainModelAssetBytes + MaxTerrainTextureAssetBytes + 256*1024
 
 	maxGLBMeshes        = 128
 	maxGLBPrimitives    = 256

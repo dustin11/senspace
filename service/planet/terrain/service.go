@@ -10,16 +10,19 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"senspace/domain"
+	address_domain "senspace/domain/planet/address"
 	terrain_domain "senspace/domain/planet/terrain"
 	"senspace/domain/sys"
 	"senspace/pkg/app/security"
 	"senspace/pkg/bizerr"
+	address_service "senspace/service/planet/address"
 	road_service "senspace/service/planet/road"
 
 	"gorm.io/gorm"
@@ -39,8 +42,14 @@ const (
 	maxTotalHeightChunks = 8192
 	// 单个星球允许的道路山洞截面总量。
 	maxTotalRoadTunnelSections = 32768
-	// 单个星球允许的物件记录上限。
-	maxObjects = 5000
+	// 单个大陆/平台允许的室外外壳物件记录上限（按 platformId 隔离，不含带 roomId 的室内件）。
+	maxObjectsPerPlatform = 5000
+	// 兼容旧内部命名：单大陆室外外壳物件上限。
+	maxObjects = maxObjectsPerPlatform
+	// 单个室内房间允许的物件记录上限（按组合体与 roomId 隔离，不挤占大陆室外外壳配额）。
+	maxObjectsPerRoom = 512
+	// 单个星球允许的物件记录总安全阀（防恶意构造大数组，日常受大陆外壳配额、房间配额与 8 MiB 状态体积约束）。
+	maxTotalObjects = 20000
 	// 单个星球允许的组合体记录上限。
 	maxAssemblies = 512
 	// 单个星球允许的预制体记录上限。
@@ -135,7 +144,7 @@ type terrainValleyPlacement struct {
 	Scale  float64   `json:"scale"`
 }
 
-// terrainPlatformTheme 保存通用地块主题扩展配置，兼容旧存档的 storybook 字段。
+// terrainPlatformTheme 保存通用地块主题扩展配置。
 type terrainPlatformTheme struct {
 	Id            string                        `json:"id"`
 	Placement     *terrainValleyPlacement       `json:"placement,omitempty"`
@@ -145,15 +154,16 @@ type terrainPlatformTheme struct {
 }
 
 type terrainPlatform struct {
-	Theme        *terrainPlatformTheme   `json:"theme,omitempty"`
-	SurfaceBlend *terrainSurfaceBlend    `json:"surfaceBlend,omitempty"`
-	Storybook    *terrainValleyPlacement `json:"storybook,omitempty"`
-	Id          string                  `json:"id"`
-	Kind        string                  `json:"kind"`
-	MaterialId  string                  `json:"materialId"`
-	Transform   terrainTransform        `json:"transform"`
-	HeightField terrainHeightField      `json:"heightField"`
-	Fence       *terrainFence           `json:"fence,omitempty"`
+	Theme         *terrainPlatformTheme `json:"theme,omitempty"`
+	SurfaceBlend  *terrainSurfaceBlend  `json:"surfaceBlend,omitempty"`
+	Id            string                `json:"id"`
+	Kind          string                  `json:"kind"`
+	ContinentCode string                  `json:"continentCode,omitempty"`
+	ContinentName string                  `json:"continentName,omitempty"`
+	MaterialId    string                  `json:"materialId"`
+	Transform     terrainTransform        `json:"transform"`
+	HeightField   terrainHeightField      `json:"heightField"`
+	Fence         *terrainFence           `json:"fence,omitempty"`
 	// 非破坏式山地定义。
 	Mountains []terrainMountain `json:"mountains,omitempty"`
 	// 正式道路通行截面，首载先恢复洞形，再由道路源校准。
@@ -177,6 +187,7 @@ type terrainObject struct {
 	Id                string                `json:"id"`
 	Kind              string                `json:"kind"`
 	PlatformId        string                `json:"platformId,omitempty"`
+	RoomId            string                `json:"roomId,omitempty"`
 	PresetId          string                `json:"presetId"`
 	MaterialId        string                `json:"materialId,omitempty"`
 	Transform         terrainTransform      `json:"transform"`
@@ -188,11 +199,12 @@ type terrainObject struct {
 
 // terrainAssembly 保存一组物件的稳定编辑关系。
 type terrainAssembly struct {
-	Id        string           `json:"id"`
-	Kind      string           `json:"kind"`
-	Name      string           `json:"name"`
-	Transform terrainTransform `json:"transform"`
-	MemberIds []string         `json:"memberIds"`
+	Id        string               `json:"id"`
+	Kind      string               `json:"kind"`
+	Name      string               `json:"name"`
+	Transform terrainTransform     `json:"transform"`
+	MemberIds []string             `json:"memberIds"`
+	Building  *terrainBuildingMeta `json:"building,omitempty"`
 }
 
 // terrainPrefabPart 保存相对预制体枢轴的一个部件。
@@ -204,7 +216,8 @@ type terrainPrefabPart struct {
 	SurfaceHostPartIndex  *int              `json:"surfaceHostPartIndex,omitempty"`
 	SurfaceLocalTransform *terrainTransform `json:"surfaceLocalTransform,omitempty"`
 	// 参数化形状源数据，随预制体一起保存。
-	Shape *terrainShape `json:"shape,omitempty"`
+	Shape  *terrainShape `json:"shape,omitempty"`
+	RoomId string        `json:"roomId,omitempty"`
 }
 
 // terrainPrefabVegetationPatch 保存相对具体预制体宿主部件的网格锚点。
@@ -323,6 +336,7 @@ type terrainVegetationCoverageLayer struct {
 
 // 当前地形完整发布载荷。
 type terrainState struct {
+	AddressCounters          *terrainAddressCounters          `json:"addressCounters,omitempty"`
 	Platforms                []terrainPlatform                `json:"platforms"`
 	Objects                  []terrainObject                  `json:"objects"`
 	Assemblies               []terrainAssembly                `json:"assemblies"`
@@ -425,8 +439,17 @@ func SavePublished(
 	if err != nil {
 		return nil, err
 	}
+	spatialEntries, err := extractTerrainSpatialAddresses(normalizedState)
+	if err != nil {
+		return nil, fmt.Errorf("extract terrain spatial addresses: %w", err)
+	}
 
+	referencedAssetIDs := ExtractReferencedAssetIDsFromTerrainJSON(normalizedState)
+	if err := ValidateReferencedAssetsWritableByUser(referencedAssetIDs, user.Id, false); err != nil {
+		return nil, err
+	}
 	var saved terrain_domain.Document
+	var orphanAssetIDs []string
 	err = domain.Db.Transaction(func(tx *gorm.DB) error {
 		if err := validateTerrainOwner(tx, planetId, user.Id); err != nil {
 			return err
@@ -456,7 +479,21 @@ func SavePublished(
 					UpdatedBy: user.Id,
 				},
 			}
-			return tx.Create(&saved).Error
+			if err := tx.Create(&saved).Error; err != nil {
+				return err
+			}
+			if err := address_service.SyncDomainAddressesTx(
+				tx,
+				planetId,
+				address_domain.SourceDomainTerrain,
+				spatialEntries,
+				user.Id,
+			); err != nil {
+				return err
+			}
+			var refErr error
+			orphanAssetIDs, refErr = SyncAssetRefsForTarget(tx, AssetRefTypePlanet, strconv.Itoa(planetId), referencedAssetIDs)
+			return refErr
 		}
 		if findErr != nil {
 			return findErr
@@ -490,12 +527,27 @@ func SavePublished(
 		); err != nil {
 			return err
 		}
+		if err := address_service.SyncDomainAddressesTx(
+			tx,
+			planetId,
+			address_domain.SourceDomainTerrain,
+			spatialEntries,
+			user.Id,
+		); err != nil {
+			return err
+		}
+		var refErr error
+		orphanAssetIDs, refErr = SyncAssetRefsForTarget(tx, AssetRefTypePlanet, strconv.Itoa(planetId), referencedAssetIDs)
+		if refErr != nil {
+			return refErr
+		}
 		saved = current
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
+	EnqueueDelayedAssetGC(orphanAssetIDs, DefaultContinentAssetGCGrace)
 	response, err := terrainResponseWithObjects(mapDocument(saved))
 	if err != nil {
 		return nil, err
@@ -579,8 +631,8 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 	if len(envelope.Platforms) > maxPlatforms {
 		return nil, bizerr.Parameter("地形平面数量超过上限")
 	}
-	if len(envelope.Objects) > maxObjects {
-		return nil, bizerr.Parameter("地形物件数量超过上限")
+	if len(envelope.Objects) > maxTotalObjects {
+		return nil, bizerr.Parameter("地形物件总数超过安全上限")
 	}
 	if len(envelope.Assemblies) > maxAssemblies {
 		return nil, bizerr.Parameter("地形组合体数量超过上限")
@@ -600,12 +652,19 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 	objectIds := make(map[string]struct{}, len(envelope.Objects))
 	objectRigById := make(map[string]*terrainShapeRig)
 	shapeBudget := &terrainShapeBudget{}
+	if err := validateSpatialAddressCounters(envelope.AddressCounters); err != nil {
+		return nil, err
+	}
+	usedContinentCodes := make(map[string]struct{}, len(envelope.Platforms))
 	totalHeightChunks := 0
 	totalRoadTunnelSections := 0
 	for platformIndex := range envelope.Platforms {
 		platform := &envelope.Platforms[platformIndex]
 		if platform.Kind != "platform" {
 			return nil, bizerr.Parameter("地形平台kind无效")
+		}
+		if err := validateContinentAddress(platform, usedContinentCodes); err != nil {
+			return nil, err
 		}
 		platform.MaterialId = normalizeSurfaceMaterialID(platform.MaterialId)
 		if !IsAllowedSurfaceMaterialID(platform.MaterialId) {
@@ -616,9 +675,6 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 		}
 		if !validTerrainTransform(platform.Transform) {
 			return nil, bizerr.Parameter("地形平台变换无效")
-		}
-		if v := platform.Storybook; v != nil && (len(v.Center) != 2 || math.Abs(v.Center[0]) > 10000 || math.Abs(v.Center[1]) > 10000 || v.Scale < 0.22 || v.Scale > 1) {
-			return nil, bizerr.Parameter("山谷安装标架无效")
 		}
 		if err := validateTerrainPlatformTheme(platform.Theme); err != nil {
 			return nil, err
@@ -686,6 +742,9 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 				return nil, bizerr.Parameter("地形物件所属平台无效")
 			}
 		}
+		if object.RoomId != "" && (object.RoomId == "outside" || !roomIDPattern.MatchString(object.RoomId)) {
+			return nil, bizerr.Parameter("地形物件所属房间名称无效")
+		}
 		if err := validateTerrainRecordId(object.Id, usedIds); err != nil {
 			return nil, err
 		}
@@ -733,7 +792,10 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 		return nil, err
 	}
 	groupedObjectIds := make(map[string]struct{})
-	for _, assembly := range envelope.Assemblies {
+	usedBuildingCodes := make(map[string]struct{}, len(envelope.Assemblies))
+	usedRoomUids := make(map[string]struct{})
+	for assemblyIndex := range envelope.Assemblies {
+		assembly := &envelope.Assemblies[assemblyIndex]
 		if assembly.Kind != "assembly" {
 			return nil, bizerr.Parameter("地形组合体kind无效")
 		}
@@ -770,6 +832,12 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 		if err := validateShapeRigHierarchy(assemblyRigs); err != nil {
 			return nil, err
 		}
+		if err := validateAssemblyBuilding(assembly.Name, assembly.Building, platformIds, usedBuildingCodes, usedRoomUids); err != nil {
+			return nil, err
+		}
+	}
+	if err := validateTerrainObjectBudgets(envelope.Objects, envelope.Assemblies); err != nil {
+		return nil, err
 	}
 	totalPrefabVegetationPatches := 0
 	totalPrefabVegetationInstances := 0
@@ -884,6 +952,9 @@ func validateTerrainPrefabPart(partIndex int, part *terrainPrefabPart, partCount
 	}
 	if err := validateTerrainShapeWithBudget(part.PresetId, part.Shape, budget); err != nil {
 		return err
+	}
+	if part.RoomId != "" && (part.RoomId == "outside" || !roomIDPattern.MatchString(part.RoomId)) {
+		return bizerr.Parameter("地形预制体部件所属房间名称无效")
 	}
 	if (part.SurfaceHostPartIndex == nil) != (part.SurfaceLocalTransform == nil) {
 		return bizerr.Parameter("地形预制体贴附字段不完整")

@@ -26,4 +26,6 @@ const (
 	TypeMint Type = "mint"
 	// 动态地形资产优化任务（gltfpack 三档 LOD 自动减面与 KTX2 压缩）。
 	TypeTerrainAssetOptimize Type = "terrain_asset_optimize"
+	// 大陆私有资产引用归零延迟回收任务（复用 sys_async_task，零新增常驻协程）。
+	TypeTerrainAssetGC Type = "terrain_asset_gc"
 )

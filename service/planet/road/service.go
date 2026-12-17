@@ -13,11 +13,13 @@ import (
 	"time"
 
 	"senspace/domain"
+	address_domain "senspace/domain/planet/address"
 	road_domain "senspace/domain/planet/road"
 	planet_surface "senspace/domain/planet/surface"
 	"senspace/domain/sys"
 	"senspace/pkg/app/security"
 	"senspace/pkg/bizerr"
+	address_service "senspace/service/planet/address"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -159,9 +161,11 @@ type roadEdge struct {
 
 // roadState 是道路文档的完整业务状态。
 type roadState struct {
-	Nodes []roadNode `json:"nodes"`
-	Edges []roadEdge `json:"edges"`
-	Hubs  []roadHub  `json:"hubs,omitempty"`
+	AddressCounters *roadAddressCounters `json:"addressCounters,omitempty"`
+	Nodes           []roadNode           `json:"nodes"`
+	Edges           []roadEdge           `json:"edges"`
+	Hubs            []roadHub            `json:"hubs,omitempty"`
+	Corridors       []roadCorridor       `json:"corridors,omitempty"`
 }
 
 // ValidateState 校验并规范化道路网络状态（供发布与地块模板校验共用）。
@@ -223,6 +227,10 @@ func SavePublished(
 	if err != nil {
 		return nil, err
 	}
+	spatialEntries, err := extractRoadSpatialAddresses(normalizedState)
+	if err != nil {
+		return nil, fmt.Errorf("extract road spatial addresses: %w", err)
+	}
 
 	var saved road_domain.Document
 	err = domain.Db.Transaction(func(tx *gorm.DB) error {
@@ -237,7 +245,16 @@ func SavePublished(
 				return bizerr.Conflict("道路版本已更新，请重新加载")
 			}
 			saved = createDocument(planetId, request.SchemaVersion, normalizedState, user.Id)
-			return tx.Create(&saved).Error
+			if err := tx.Create(&saved).Error; err != nil {
+				return err
+			}
+			return address_service.SyncDomainAddressesTx(
+				tx,
+				planetId,
+				address_domain.SourceDomainRoad,
+				spatialEntries,
+				user.Id,
+			)
 		}
 		if findErr != nil {
 			return findErr
@@ -247,6 +264,15 @@ func SavePublished(
 		}
 		applyState(&current, request.SchemaVersion, normalizedState, user.Id)
 		if err := tx.Save(&current).Error; err != nil {
+			return err
+		}
+		if err := address_service.SyncDomainAddressesTx(
+			tx,
+			planetId,
+			address_domain.SourceDomainRoad,
+			spatialEntries,
+			user.Id,
+		); err != nil {
 			return err
 		}
 		saved = current
@@ -323,13 +349,27 @@ func RemovePlatformAnchorsTx(
 	} else {
 		state.Hubs = nil
 	}
+	state.Corridors = pruneRoadCorridorsAfterPlatformRemoval(state.Corridors, keptEdges, platformIds)
 	migrateRoadWidths(state, document.SchemaVersion)
 	normalized, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
 	applyState(&document, currentSchemaVersion, normalized, userId)
-	return tx.Save(&document).Error
+	if err := tx.Save(&document).Error; err != nil {
+		return err
+	}
+	spatialEntries, err := extractRoadSpatialAddresses(normalized)
+	if err != nil {
+		return err
+	}
+	return address_service.SyncDomainAddressesTx(
+		tx,
+		planetId,
+		address_domain.SourceDomainRoad,
+		spatialEntries,
+		userId,
+	)
 }
 
 // validateOwner 使用数据库中的真实星球归属验证发布权限。
@@ -365,6 +405,11 @@ func validateState(raw json.RawMessage) (json.RawMessage, error) {
 		state.Hubs = nil
 	} else {
 		state.Hubs = append([]roadHub{}, state.Hubs...)
+	}
+	if len(state.Corridors) == 0 {
+		state.Corridors = nil
+	} else {
+		state.Corridors = append([]roadCorridor{}, state.Corridors...)
 	}
 	normalized, err := json.Marshal(state)
 	if err != nil {
@@ -486,6 +531,9 @@ func validateRoadState(state *roadState) error {
 		}
 	}
 	if err := validateHubs(state.Hubs); err != nil {
+		return err
+	}
+	if err := validateRoadCorridors(state); err != nil {
 		return err
 	}
 	for index := range state.Nodes {

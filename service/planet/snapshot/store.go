@@ -149,6 +149,19 @@ func PruneOldFilesWithSuffix(
 	return pruneOldFilesWithSuffixAt(dir, prefix, suffix, keepFileName, grace, maxKeep, time.Now())
 }
 
+// PruneOldFilesKeepSet 清理同一目录下匹配前缀与后缀的过期文件，并同时保留多文件集合 keepNames（如 LOD0/1/2 多档产物）。
+// 当 maxKeep <= 0 时仅按 grace 宽限期清理非保留文件；maxKeep > 0 时按时间倒序超出上限也会立即删除。
+func PruneOldFilesKeepSet(
+	dir string,
+	prefix string,
+	suffix string,
+	keepNames map[string]struct{},
+	grace time.Duration,
+	maxKeep int,
+) int {
+	return pruneOldFilesKeepSetAt(dir, prefix, suffix, keepNames, grace, maxKeep, time.Now())
+}
+
 func pruneOldFilesAt(
 	dir string,
 	prefix string,
@@ -172,6 +185,22 @@ func pruneOldFilesWithSuffixAt(
 	if maxKeep < 1 {
 		maxKeep = 1
 	}
+	keepSet := map[string]struct{}{}
+	if base := filepath.Base(keepFileName); base != "" && base != "." {
+		keepSet[base] = struct{}{}
+	}
+	return pruneOldFilesKeepSetAt(dir, prefix, suffix, keepSet, grace, maxKeep, now)
+}
+
+func pruneOldFilesKeepSetAt(
+	dir string,
+	prefix string,
+	suffix string,
+	keepNames map[string]struct{},
+	grace time.Duration,
+	maxKeep int,
+	now time.Time,
+) int {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return 0
@@ -180,18 +209,23 @@ func pruneOldFilesWithSuffixAt(
 		name    string
 		modTime time.Time
 	}
+	normalizedKeep := make(map[string]struct{}, len(keepNames))
+	for k := range keepNames {
+		if base := filepath.Base(k); base != "" && base != "." {
+			normalizedKeep[base] = struct{}{}
+		}
+	}
 	var others []candidate
 	removed := 0
-	keepBase := filepath.Base(keepFileName)
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
 		}
 		name := entry.Name()
-		if name == keepBase {
+		if _, keep := normalizedKeep[name]; keep {
 			continue
 		}
-		if !strings.HasPrefix(name, prefix) {
+		if prefix != "" && !strings.HasPrefix(name, prefix) {
 			continue
 		}
 		info, statErr := entry.Info()
@@ -215,9 +249,15 @@ func pruneOldFilesWithSuffixAt(
 	sort.Slice(others, func(i, j int) bool {
 		return others[i].modTime.After(others[j].modTime)
 	})
-	allowedOld := maxKeep - 1
+	allowedOld := -1
+	if maxKeep > 0 {
+		allowedOld = maxKeep - len(normalizedKeep)
+		if allowedOld < 0 {
+			allowedOld = 0
+		}
+	}
 	for idx, item := range others {
-		tooMany := idx >= allowedOld
+		tooMany := allowedOld >= 0 && idx >= allowedOld
 		expired := now.Sub(item.modTime) > grace
 		if tooMany || expired {
 			if os.Remove(filepath.Join(dir, item.name)) == nil {

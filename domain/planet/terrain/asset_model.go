@@ -1,13 +1,29 @@
 package terrain
 
-import "senspace/domain"
+import (
+	"time"
 
-// Asset 保存动态注册的地形模型（GLB）与贴图（KTX2/WebP/PNG/JPEG）资产元数据。
-// 原始二进制文件按内容哈希不可变存放在 internal 资产目录，经后端校验入库并由 Nginx 零拷贝直出。
+	"senspace/domain"
+)
+
+// Asset 保存动态注册的地形模型（GLB / Kit GLB）、贴图（KTX2/WebP/PNG/JPEG）及大陆辅助数据资产元数据。
+// 支持双层作用域：shared（公用资产池）与 continent（大陆私有资产空间，官方与用户大陆共用同一套隔离规范）。
 type Asset struct {
-	// Id 为全局稳定资产标识：dyn-model:<slug> 或 dyn-tex:<slug>。
-	Id string `json:"id" gorm:"column:id;type:varchar(64);primaryKey"`
-	// Kind 为资产类型：model / texture。
+	// Id 为全局稳定资产标识：
+	// - 公用池：dyn-model:<slug> / dyn-tex:<slug>
+	// - 大陆私有：continent:<continentId>:(model|tex|pack|data):<slug>
+	Id string `json:"id" gorm:"column:id;type:varchar(128);primaryKey"`
+	// Scope 区分资产归属作用域：shared（公用） / continent（大陆私有）。
+	Scope string `json:"scope" gorm:"column:scope;type:varchar(16);not null;default:'shared';index:idx_pla_asset_scope_owner,priority:1"`
+	// OwnerContinentId 为归属大陆标识（如 fairytale / desert-demo）；公用资产为空字符串。
+	OwnerContinentId string `json:"ownerContinentId" gorm:"column:owner_continent_id;type:varchar(64);not null;default:'';index:idx_pla_asset_scope_owner,priority:2"`
+	// Visibility 控制目录可见性：public（公共可检索复用） / private（仅归属大陆与作者可见，随已发布大陆按引用放行）。
+	Visibility string `json:"visibility" gorm:"column:visibility;type:varchar(16);not null;default:'public';index:idx_pla_asset_visibility"`
+	// Origin 标识资产来源：official（官方大陆包，受保护防误删） / user（用户上传或生成）。
+	Origin string `json:"origin" gorm:"column:origin;type:varchar(16);not null;default:'user'"`
+	// PackId 标识所属多节点 Kit GLB 包名（如 fairytale-clock-kit）；单文件资产为空。
+	PackId string `json:"packId" gorm:"column:pack_id;type:varchar(64);not null;default:''"`
+	// Kind 为资产类型：model / texture / data。
 	Kind string `json:"kind" gorm:"column:kind;type:varchar(16);not null;index:idx_pla_asset_kind_status"`
 	// Name 为展示名称。
 	Name string `json:"name" gorm:"column:name;type:varchar(128);not null"`
@@ -39,6 +55,12 @@ type Asset struct {
 	Lod2FilePath string `json:"-" gorm:"column:lod2_file_path;type:varchar(255);not null;default:''"`
 	// Ktx2FilePath 为 ktx 自动编码生成的 BasisU KTX2 贴图相对路径。
 	Ktx2FilePath string `json:"-" gorm:"column:ktx2_file_path;type:varchar(255);not null;default:''"`
+	// NormalFilePath 为 PBR 材质可选法线/粗糙度打包贴图相对路径（支持童话大陆及自定义大陆多通道材质）。
+	NormalFilePath string `json:"-" gorm:"column:normal_file_path;type:varchar(255);not null;default:''"`
+	// DataFilePath 为辅助数据（如碰撞 JSON / 紧凑二进制点云）相对路径。
+	DataFilePath string `json:"-" gorm:"column:data_file_path;type:varchar(255);not null;default:''"`
+	// MetaJson 保存扩展元数据（如 Kit 多节点子部件映射、lodOffsets、lodHashes、纹理通道与粗糙度存储策略）。
+	MetaJson string `json:"-" gorm:"column:meta_json;type:longtext"`
 	// TriangleCount 为模型 LOD0 总三角面数（贴图恒为 0）。
 	TriangleCount int `json:"triangleCount" gorm:"column:triangle_count;not null;default:0"`
 	// Lod1Triangles 为自动减面后 LOD1 三角面数。
@@ -68,4 +90,21 @@ type Asset struct {
 // TableName 使用 planet 领域统一的 pla_ 前缀。
 func (Asset) TableName() string {
 	return "pla_terrain_asset"
+}
+
+// AssetRef 记录星球文档、已发布大陆模板或大陆清单对动态/私有资产的引用关系。
+// 用于：① 私有资产随已发布大陆按引用放行；② Remix 写时复制免拷贝大文件；③ 引用归零触发延迟 GC。
+type AssetRef struct {
+	Id          uint64    `json:"id" gorm:"column:id;primaryKey;autoIncrement"`
+	AssetId     string    `json:"assetId" gorm:"column:asset_id;type:varchar(128);not null;uniqueIndex:uk_pla_asset_ref,priority:1;index:idx_pla_asset_ref_asset"`
+	ContentHash string    `json:"contentHash" gorm:"column:content_hash;type:char(64);not null;default:''"`
+	RefType     string    `json:"refType" gorm:"column:ref_type;type:varchar(16);not null;uniqueIndex:uk_pla_asset_ref,priority:2;index:idx_pla_asset_ref_target,priority:1"`
+	RefId       string    `json:"refId" gorm:"column:ref_id;type:varchar(64);not null;uniqueIndex:uk_pla_asset_ref,priority:3;index:idx_pla_asset_ref_target,priority:2"`
+	CreatedAt   time.Time `json:"createdAt" gorm:"column:created_at"`
+	UpdatedAt   time.Time `json:"updatedAt" gorm:"column:updated_at"`
+}
+
+// TableName 使用 planet 领域统一的 pla_ 前缀。
+func (AssetRef) TableName() string {
+	return "pla_terrain_asset_ref"
 }

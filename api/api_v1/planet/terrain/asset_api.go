@@ -8,6 +8,7 @@ import (
 
 	"senspace/pkg/app"
 	"senspace/pkg/app/contextx"
+	"senspace/pkg/app/security"
 	"senspace/pkg/bizerr"
 	"senspace/pkg/e"
 	"senspace/pkg/util"
@@ -18,15 +19,35 @@ import (
 )
 
 var (
-	listTerrainAssets        = terrain_service.ListAssets
-	getTerrainAsset          = terrain_service.GetAsset
-	resolveTerrainAssetFile  = terrain_service.ResolveAssetVariantFileAccess
-	readTerrainAssetFallback = terrain_service.ReadAssetFileFallback
-	saveTerrainAsset         = terrain_service.SaveAsset
-	deleteTerrainAsset       = terrain_service.DeleteAsset
+	listTerrainAssets             = terrain_service.ListAssets
+	getTerrainAsset               = terrain_service.GetAsset
+	getTerrainAssetForCaller      = terrain_service.GetAssetForCaller
+	resolveTerrainAssetFile       = terrain_service.ResolveAssetVariantFileAccess
+	resolveTerrainAssetFileCaller = terrain_service.ResolveAssetVariantFileAccessForCaller
+	readTerrainAssetFallback      = terrain_service.ReadAssetFileFallback
+	saveTerrainAsset              = terrain_service.SaveAsset
+	promoteTerrainAsset           = terrain_service.PromoteAssetToShared
+	deleteTerrainAsset            = terrain_service.DeleteAsset
+	getTerrainAssetCatalog        = terrain_service.GetAITerrainCatalog
+	getContinentManifest          = terrain_service.GetContinentManifest
+	resolveContinentFile          = terrain_service.ResolveContinentFileAccess
 )
 
-// ListAssets 公开分页检索已就绪动态地形模型／贴图目录（免登录，支持按 ids 批量水合）。
+func optionalCallerUserID(c *gin.Context) uint64 {
+	if c == nil {
+		return 0
+	}
+	raw, exists := c.Get("user")
+	if !exists || raw == nil {
+		return 0
+	}
+	if u, ok := raw.(*security.JwtUser); ok && u != nil {
+		return u.Id
+	}
+	return 0
+}
+
+// ListAssets 公开分页检索已就绪动态地形模型／贴图目录（免登录，支持按 ids 批量水合与按 scope/ownerContinentId 筛选）。
 func ListAssets(c *gin.Context) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "24"))
@@ -39,12 +60,15 @@ func ListAssets(c *gin.Context) {
 		}
 	}
 	res, err := listTerrainAssets(terrain_service.AssetListQuery{
-		Kind:     c.Query("kind"),
-		Category: c.Query("category"),
-		Keyword:  c.Query("q"),
-		Ids:      ids,
-		Page:     page,
-		PageSize: pageSize,
+		Kind:             c.Query("kind"),
+		Scope:            c.Query("scope"),
+		OwnerContinentId: c.Query("ownerContinentId"),
+		Category:         c.Query("category"),
+		Keyword:          c.Query("q"),
+		Ids:              ids,
+		CallerUserID:     optionalCallerUserID(c),
+		Page:             page,
+		PageSize:         pageSize,
 	})
 	if err != nil {
 		bizerr.PanicHTTP(err)
@@ -53,10 +77,10 @@ func ListAssets(c *gin.Context) {
 	app.Response(c, e.SuccessData(res))
 }
 
-// GetAsset 公开读取单个动态地形资产元数据（免登录）。
-func GetAsset(c *gin.Context) {
-	id := c.Param("id")
-	res, err := getTerrainAsset(id)
+// GetAssetCatalog 返回面向 AI 场景生成工作流的权威复用资产目录、命名规范、预算限制与声明式能力描述。
+func GetAssetCatalog(c *gin.Context) {
+	continentID := c.Query("continentId")
+	res, err := getTerrainAssetCatalog(continentID, optionalCallerUserID(c))
 	if err != nil {
 		bizerr.PanicHTTP(err)
 	}
@@ -64,16 +88,49 @@ func GetAsset(c *gin.Context) {
 	app.Response(c, e.SuccessData(res))
 }
 
-// GetAssetFile 公开分发经校验的动态资产文件（支持 ?lod=1|2 与 ?format=ktx2）：经 Nginx 走 X-Accel-Redirect 零拷贝直出。
+// GetAsset 公开读取单个动态地形资产元数据（支持可选登录查看本人私有草稿）。
+func GetAsset(c *gin.Context) {
+	id := c.Param("id")
+	callerID := optionalCallerUserID(c)
+	var (
+		res *terrain_service.AssetResponse
+		err error
+	)
+	if callerID == 0 {
+		res, err = getTerrainAsset(id)
+	} else {
+		res, err = getTerrainAssetForCaller(id, callerID)
+	}
+	if err != nil {
+		bizerr.PanicHTTP(err)
+	}
+	c.Header("Cache-Control", "public, max-age=30")
+	app.Response(c, e.SuccessData(res))
+}
+
+// GetAssetFile 公开分发经校验的动态或大陆私有资产文件（支持 ?lod=1|2 与 ?format=ktx2|normal|data）：经 Nginx 走 X-Accel-Redirect 零拷贝直出。
 func GetAssetFile(c *gin.Context) {
 	id := c.Param("id")
 	requestedVersion := c.Query("v")
 	lod := c.Query("lod")
 	format := c.Query("format")
-	access, err := resolveTerrainAssetFile(id, requestedVersion, lod, format)
+	callerID := optionalCallerUserID(c)
+	var (
+		access *terrain_service.AssetFileAccess
+		err    error
+	)
+	if callerID == 0 {
+		access, err = resolveTerrainAssetFile(id, requestedVersion, lod, format)
+	} else {
+		access, err = resolveTerrainAssetFileCaller(id, requestedVersion, lod, format, callerID)
+	}
 	if err != nil {
 		bizerr.PanicHTTP(err)
 	}
+	serveTerrainAssetAccess(c, access)
+}
+
+func serveTerrainAssetAccess(c *gin.Context, access *terrain_service.AssetFileAccess) {
 	c.Header("ETag", access.ETag)
 	c.Header("Cache-Control", access.CacheControl)
 	if c.GetHeader("If-None-Match") == access.ETag {
@@ -91,6 +148,34 @@ func GetAssetFile(c *gin.Context) {
 	}
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Data(http.StatusOK, access.MimeType, raw)
+}
+
+// GetContinentManifest 返回单个大陆空间的自包含私有资产总清单（官方 fairytale 与用户自建大陆统一协议）。
+func GetContinentManifest(c *gin.Context) {
+	continentID := c.Param("id")
+	manifest, etag, err := getContinentManifest(continentID, optionalCallerUserID(c))
+	if err != nil {
+		bizerr.PanicHTTP(err)
+	}
+	c.Header("ETag", etag)
+	c.Header("Cache-Control", "public, max-age=60")
+	if c.GetHeader("If-None-Match") == etag {
+		c.Status(http.StatusNotModified)
+		return
+	}
+	app.Response(c, e.SuccessData(manifest))
+}
+
+// GetContinentFile 分发大陆私有空间内的 Kit GLB / LOD / KTX2 / 辅助数据文件（经鉴权后走 Nginx 零拷贝直出）。
+func GetContinentFile(c *gin.Context) {
+	continentID := c.Param("id")
+	relPath := strings.TrimPrefix(c.Param("filepath"), "/")
+	requestedVersion := c.Query("v")
+	access, err := resolveContinentFile(continentID, relPath, requestedVersion, optionalCallerUserID(c))
+	if err != nil {
+		bizerr.PanicHTTP(err)
+	}
+	serveTerrainAssetAccess(c, access)
 }
 
 // UploadAsset 由已登录创作者上传或更新动态模型（GLB）或贴图（KTX2/WebP/PNG/JPEG）。
@@ -121,14 +206,38 @@ func UploadAsset(c *contextx.AppContext) {
 		panic(e.NewError(http.StatusRequestEntityTooLarge, 200413, "动态地形资产文件超过 8MB 上限"))
 	}
 
+	var normalRaw []byte
+	if normalHeader, nerr := c.Gin.FormFile("normalFile"); nerr == nil && normalHeader != nil {
+		nf, openErr := normalHeader.Open()
+		if openErr != nil {
+			bizerr.PanicHTTP(bizerr.Parameter("无法读取法线贴图文件"))
+		}
+		normalBytes, readErr := io.ReadAll(io.LimitReader(nf, terrain_service.MaxTerrainTextureAssetBytes+1))
+		_ = nf.Close()
+		if readErr != nil {
+			e.PanicServerErr(readErr)
+		}
+		if len(normalBytes) > terrain_service.MaxTerrainTextureAssetBytes {
+			panic(e.NewError(http.StatusRequestEntityTooLarge, 200413, "法线贴图文件超过 4MB 上限"))
+		}
+		normalRaw = normalBytes
+	}
+
 	req := terrain_service.SaveAssetRequest{
-		Id:             c.Gin.PostForm("id"),
-		Kind:           c.Gin.PostForm("kind"),
-		Name:           c.Gin.PostForm("name"),
-		Category:       c.Gin.PostForm("category"),
-		BaseColorHex:   c.Gin.PostForm("baseColorHex"),
-		SupportSurface: parseOptionalBoolForm(c.Gin.PostForm("supportSurface"), false),
-		RawBytes:       raw,
+		Id:               c.Gin.PostForm("id"),
+		Scope:            c.Gin.PostForm("scope"),
+		OwnerContinentId: c.Gin.PostForm("ownerContinentId"),
+		Visibility:       c.Gin.PostForm("visibility"),
+		PackId:           c.Gin.PostForm("packId"),
+		Kind:             c.Gin.PostForm("kind"),
+		Name:             c.Gin.PostForm("name"),
+		Category:         c.Gin.PostForm("category"),
+		RoughnessStorage: c.Gin.PostForm("roughnessStorage"),
+		BaseColorHex:     c.Gin.PostForm("baseColorHex"),
+		MetaJson:         c.Gin.PostForm("metaJson"),
+		SupportSurface:   parseOptionalBoolForm(c.Gin.PostForm("supportSurface"), false),
+		RawBytes:         raw,
+		NormalRawBytes:   normalRaw,
 	}
 	if rawRepeat := strings.TrimSpace(c.Gin.PostForm("repeat")); rawRepeat != "" {
 		v := parseOptionalBoolForm(rawRepeat, true)
@@ -143,6 +252,16 @@ func UploadAsset(c *contextx.AppContext) {
 	}
 
 	res, err := saveTerrainAsset(req, c.User)
+	if err != nil {
+		bizerr.PanicHTTP(err)
+	}
+	app.Response(c.Gin, e.SuccessData(res))
+}
+
+// PromoteAsset 由资产原作者零拷贝将大陆私有资产晋升为公用公开资产。
+func PromoteAsset(c *contextx.AppContext) {
+	id := c.Gin.Param("id")
+	res, err := promoteTerrainAsset(id, c.User)
 	if err != nil {
 		bizerr.PanicHTTP(err)
 	}

@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"sort"
 )
 
 // 地表纹理白名单由前端 TerrainTextureCatalog.data.json 自动同步生成。
@@ -12,7 +13,10 @@ import (
 //go:embed material_catalog.json
 var surfaceMaterialCatalogJSON []byte
 
-var materialIDs = map[string]struct{}{}
+var (
+	materialIDs       = map[string]struct{}{}
+	sortedMaterialIDs []string
+)
 
 func init() {
 	var ids []string
@@ -23,8 +27,19 @@ func init() {
 		if id == "" {
 			panic("地表纹理目录缺少材质标识")
 		}
-		materialIDs[id] = struct{}{}
+		if _, dup := materialIDs[id]; !dup {
+			materialIDs[id] = struct{}{}
+			sortedMaterialIDs = append(sortedMaterialIDs, id)
+		}
 	}
+	sort.Strings(sortedMaterialIDs)
+}
+
+// ListMaterialIDs 返回已排序的全部内置地表材质白名单副本。
+func ListMaterialIDs() []string {
+	out := make([]string, len(sortedMaterialIDs))
+	copy(out, sortedMaterialIDs)
+	return out
 }
 
 // legacyMaterialIDAliases 将已更名的旧材质标识自动归一化为规范标识，确保旧存档平滑迁移。

@@ -13,7 +13,10 @@ func TestDocumentTableName(t *testing.T) {
 	if tableName := (Asset{}).TableName(); tableName != "pla_terrain_asset" {
 		t.Fatalf("unexpected asset table name: %s", tableName)
 	}
-	if len(Tables()) != 3 {
+	if tableName := (AssetRef{}).TableName(); tableName != "pla_terrain_asset_ref" {
+		t.Fatalf("unexpected asset ref table name: %s", tableName)
+	}
+	if len(Tables()) != 4 {
 		t.Fatalf("unexpected terrain table count: %d", len(Tables()))
 	}
 }

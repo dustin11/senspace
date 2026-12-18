@@ -14,9 +14,6 @@ import (
 )
 
 const (
-	// FairytaleContinentID 童话大陆统一标准英文标识。
-	FairytaleContinentID = "fairytale"
-
 	// DynamicModelPresetPrefix 为公用动态模型预设标识前缀，避免与内置目录冲突。
 	DynamicModelPresetPrefix = "dyn-model:"
 	// DynamicTextureMaterialPrefix 为公用动态地表/物件贴图材质标识前缀。

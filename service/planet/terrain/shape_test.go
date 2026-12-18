@@ -110,6 +110,56 @@ func TestShapeStateRoundTrip(t *testing.T) {
 	}
 }
 
+// 场景和预制体的内墙方向经过发布、压缩和再次保存后仍一致。
+func TestShapeInteriorFaceRoundTrip(t *testing.T) {
+	const transform = `{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]}`
+	const style = `{"color":"#ffffff","roughness":0.5,"metalness":0,"opacity":1,"emissive":"#000000"}`
+	const box = `"presetId":"shape-box","transform":` + transform + `,"shape":{"version":1,"interiorFace":"-x","parameters":{"width":1,"height":2,"depth":0.1,"bevel":0,"smooth":1},"style":` + style + `}`
+	const wall = `"presetId":"shape-extrude","transform":` + transform + `,"shape":{"version":1,"interiorFace":"edge","profile":[[0,0],[2,0],[2,1],[0,1]],"parameters":{"depth":0.16,"bevel":0},"style":` + style + `}`
+	const source = `{"platforms":[],"objects":[{"id":"wall","kind":"object",` + box + `}],"prefabs":[{"id":"house","kind":"prefab","name":"小屋","parts":[{` + wall + `}]}]}`
+	state, err := validateState(json.RawMessage(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := packValidatedTerrainObjects(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := validateState(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, packed, err := expandTerrainObjectBlock(saved)
+	if err != nil || !packed {
+		t.Fatal(packed, err)
+	}
+	for _, data := range []json.RawMessage{state, restored} {
+		if !strings.Contains(string(data), `"interiorFace":"-x"`) || !strings.Contains(string(data), `"interiorFace":"edge"`) {
+			t.Fatalf("内墙方向丢失 %s", data)
+		}
+	}
+	for _, sign := range []string{"", "-"} {
+		legacy := strings.Replace(source, `"interiorFace":"edge"`, `"name":"村舍侧墙","interiorFace":"`+sign+`x"`, 1)
+		migrated, err := validateState(json.RawMessage(legacy))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(migrated), `"interiorFace":"`+sign+`z"`) {
+			t.Fatalf("村舍侧墙内墙方向转换错误 %s", migrated)
+		}
+	}
+	for _, invalid := range []string{
+		strings.Replace(source, `"-x"`, `"edge"`, 1),
+		strings.Replace(source, `"edge"`, `"x"`, 1),
+		strings.Replace(source, `"edge"`, `""`, 1),
+		strings.Replace(source, `"interiorFace"`, `"unknownFace"`, 1),
+	} {
+		if _, err := validateState(json.RawMessage(invalid)); err == nil {
+			t.Fatal("非法内墙方向或未知字段通过了发布校验")
+		}
+	}
+}
+
 // 场景物件和预制体均保留棱面采样及中景细分，重存后不丢失可选字段。
 func TestShapeSamplingAndMiddleSegments(t *testing.T) {
 	const shape = `{"version":1,"sampling":"SAMPLING","lod":{"middleSegments":SEGMENTS},"parameters":{"radius":1,"height":1,"topRadius":0.5,"sides":6},"style":{"color":"#ffffff","roughness":0.5,"metalness":0,"opacity":1,"emissive":"#000000"}}`

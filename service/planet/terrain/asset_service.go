@@ -647,8 +647,8 @@ func SaveAsset(req SaveAssetRequest, user *security.JwtUser) (*AssetResponse, er
 	if err != nil {
 		return nil, err
 	}
-	if scope == AssetScopeContinent && ownerContinentID == FairytaleContinentID {
-		return nil, bizerr.Forbidden("官方童话大陆（fairytale）资产受保护，不可通过普通上传接口覆写")
+	if scope == AssetScopeContinent && IsOfficialContinent(ownerContinentID) {
+		return nil, bizerr.Forbidden("官方大陆资产受保护，不可通过普通上传接口覆写")
 	}
 	visibility := strings.ToLower(strings.TrimSpace(req.Visibility))
 	if visibility == "" {

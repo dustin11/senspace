@@ -41,8 +41,17 @@ type ListFilter struct {
 // ReconcilePlan 描述一次按域投影同步的增删改计划，便于纯单测验证。
 type ReconcilePlan struct {
 	ToDelete []uint64
-	ToUpdate []address_domain.SpatialAddress
-	ToInsert []address_domain.SpatialAddress
+	// ToStageUniqueKey 记录更新期间涉及 (parent_uid, code) 唯一键变更的已有行 ID，
+	// 执行正式更新前须先暂存到不冲突的临时占位编号，防止 MySQL 单语句校验触发 1062 唯一键冲突。
+	ToStageUniqueKey []uint64
+	ToUpdate         []address_domain.SpatialAddress
+	ToInsert         []address_domain.SpatialAddress
+}
+
+// temporaryReconcileCode 生成事务内两阶段更新使用的临时唯一编号。
+// 合法空间编号最长 16 位，而该占位码长度 >=17 且 <=64，且按主键 id 唯一，数学上绝不与任何合法编号或其他暂存行冲突。
+func temporaryReconcileCode(id uint64) string {
+	return fmt.Sprintf("__reconcile_tmp_%d", id)
 }
 
 // FormatFullAddress 按 5 级空间层级拼装完整可读地址（P10001/C01/R001/B001/101）。
@@ -129,6 +138,7 @@ func ReconcileDomainAddresses(
 
 	existingDomain := make(map[entityKey]address_domain.SpatialAddress)
 	peerRows := make([]address_domain.SpatialAddress, 0)
+	peerCodes := make(map[codeKey]struct{})
 	continentCodeByUid := make(map[string]string)
 	roadCodeByUid := make(map[string]string)
 	buildingCodeByUid := make(map[string]string)
@@ -138,6 +148,11 @@ func ReconcileDomainAddresses(
 			existingDomain[entityKey{kind: row.EntityKind, uid: row.EntityUid}] = row
 		} else {
 			peerRows = append(peerRows, row)
+			peerCodes[codeKey{
+				kind:      row.EntityKind,
+				parentUid: row.ParentUid,
+				code:      strings.ToUpper(strings.TrimSpace(row.Code)),
+			}] = struct{}{}
 			switch row.EntityKind {
 			case address_domain.EntityKindContinent:
 				continentCodeByUid[row.EntityUid] = row.Code
@@ -174,6 +189,9 @@ func ReconcileDomainAddresses(
 		ck := codeKey{kind: entry.EntityKind, parentUid: entry.ParentUid, code: strings.ToUpper(code)}
 		if _, dup := seenCodes[ck]; dup {
 			return nil, bizerr.Parameter("同一范围内存在重复编号：" + code)
+		}
+		if _, dup := peerCodes[ck]; dup {
+			return nil, bizerr.Conflict("同一范围内存在与其它域冲突的编号：" + code)
 		}
 		seenCodes[ck] = struct{}{}
 
@@ -242,6 +260,9 @@ func ReconcileDomainAddresses(
 			next.BoundsJson = entry.BoundsJson
 			next.Status = address_domain.StatusActive
 			if rowChanged(prev, next) {
+				if prev.ParentUid != next.ParentUid || !strings.EqualFold(prev.Code, next.Code) {
+					plan.ToStageUniqueKey = append(plan.ToStageUniqueKey, next.Id)
+				}
 				next.UpdatedAt = now
 				next.UpdatedBy = userId
 				plan.ToUpdate = append(plan.ToUpdate, next)
@@ -338,6 +359,16 @@ func SyncDomainAddressesTx(
 	}
 	if len(plan.ToDelete) > 0 {
 		if err := tx.Where("id IN ?", plan.ToDelete).Delete(&address_domain.SpatialAddress{}).Error; err != nil {
+			return err
+		}
+	}
+	// 两阶段更新 idx_pla_addr_planet_code 唯一键：
+	// 先把所有变更 (parent_uid, code) 的行暂存为不冲突的唯一占位码，再写回目标编号，
+	// 避免多栋建筑/房间互换或顺延编号时被 MySQL 单条语句唯一约束拦成 1062。
+	for _, id := range plan.ToStageUniqueKey {
+		if err := tx.Model(&address_domain.SpatialAddress{}).
+			Where("id = ?", id).
+			UpdateColumn("code", temporaryReconcileCode(id)).Error; err != nil {
 			return err
 		}
 	}

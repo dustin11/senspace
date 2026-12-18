@@ -16,10 +16,10 @@ import (
 )
 
 func TestContinentNamingAndScopedAssetIDs(t *testing.T) {
-	if got := NormalizeContinentID("  Fairytale "); got != FairytaleContinentID {
+	if got := NormalizeContinentID("  Fairytale "); got != "fairytale" {
 		t.Fatalf("expected trimmed lowercase fairytale, got %q", got)
 	}
-	if got := NormalizeContinentID("storybook"); got == FairytaleContinentID {
+	if got := NormalizeContinentID("storybook"); got == "fairytale" {
 		t.Fatalf("legacy storybook alias should be removed, got %q", got)
 	}
 	if got := NormalizeAnyDynamicAssetID("continent:Fairytale:model:clock-face"); got != "continent:fairytale:model:clock-face" {

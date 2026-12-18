@@ -13,9 +13,13 @@ import (
 //go:embed material_catalog.json
 var surfaceMaterialCatalogJSON []byte
 
+//go:embed shared_material_catalog.json
+var sharedSurfaceMaterialCatalogJSON []byte
+
 var (
-	materialIDs       = map[string]struct{}{}
-	sortedMaterialIDs []string
+	materialIDs             = map[string]struct{}{}
+	sortedMaterialIDs       []string
+	sortedSharedMaterialIDs []string
 )
 
 func init() {
@@ -33,12 +37,35 @@ func init() {
 		}
 	}
 	sort.Strings(sortedMaterialIDs)
+
+	var sharedIDs []string
+	if err := json.Unmarshal(sharedSurfaceMaterialCatalogJSON, &sharedIDs); err != nil {
+		panic(fmt.Errorf("公用地表纹理目录无法解码: %w", err))
+	}
+	seenShared := map[string]struct{}{}
+	for _, id := range sharedIDs {
+		if id == "" {
+			continue
+		}
+		if _, dup := seenShared[id]; !dup {
+			seenShared[id] = struct{}{}
+			sortedSharedMaterialIDs = append(sortedSharedMaterialIDs, id)
+		}
+	}
+	sort.Strings(sortedSharedMaterialIDs)
 }
 
 // ListMaterialIDs 返回已排序的全部内置地表材质白名单副本。
 func ListMaterialIDs() []string {
 	out := make([]string, len(sortedMaterialIDs))
 	copy(out, sortedMaterialIDs)
+	return out
+}
+
+// ListSharedMaterialIDs 返回剔除大陆私有遗留项后的纯公用地表材质列表（供新大陆与 AI 目录复用）。
+func ListSharedMaterialIDs() []string {
+	out := make([]string, len(sortedSharedMaterialIDs))
+	copy(out, sortedSharedMaterialIDs)
 	return out
 }
 

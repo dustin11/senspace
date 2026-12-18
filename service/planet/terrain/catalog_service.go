@@ -111,9 +111,11 @@ func GetAITerrainCatalog(rawContinentID string, callerUserID uint64) (*AITerrain
 	}
 	sort.Strings(parametricShapes)
 
+	claimedLegacyIDs := ListContinentClaimedLegacyIDs()
+
 	builtinPlants := make([]string, 0, len(terrainPlantPresetIds))
 	for id := range terrainPlantPresetIds {
-		if strings.HasPrefix(id, "storybook-") {
+		if _, ownedByContinent := claimedLegacyIDs[id]; ownedByContinent {
 			continue
 		}
 		builtinPlants = append(builtinPlants, id)
@@ -121,8 +123,8 @@ func GetAITerrainCatalog(rawContinentID string, callerUserID uint64) (*AITerrain
 	sort.Strings(builtinPlants)
 
 	builtinMaterials := make([]string, 0, 32)
-	for _, id := range planet_surface.ListMaterialIDs() {
-		if strings.HasPrefix(id, "storybook-") {
+	for _, id := range planet_surface.ListSharedMaterialIDs() {
+		if _, ownedByContinent := claimedLegacyIDs[id]; ownedByContinent {
 			continue
 		}
 		builtinMaterials = append(builtinMaterials, id)

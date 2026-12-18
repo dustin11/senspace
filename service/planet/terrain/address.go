@@ -41,9 +41,17 @@ type terrainBuildingRoom struct {
 	EntryPoint []float64 `json:"entryPoint,omitempty"`
 }
 
+// terrainBuildingSignAnchor 描述组合体局部坐标系下的 3D 建筑名牌固定挂点，免运行时按部件名猜位置。
+type terrainBuildingSignAnchor struct {
+	LocalPosition []float64 `json:"localPosition"`
+	Yaw           *float64  `json:"yaw,omitempty"`
+	Scale         *float64  `json:"scale,omitempty"`
+}
+
 // terrainBuildingMeta 保存组合体级的整栋建筑地址、临近道路及房间定义。
 type terrainBuildingMeta struct {
 	Sign             *address_service.SpatialSign `json:"sign,omitempty"`
+	SignAnchor       *terrainBuildingSignAnchor   `json:"signAnchor,omitempty"`
 	Code             string                       `json:"code"`
 	PlatformId       string                       `json:"platformId,omitempty"`
 	StreetCorridorId string                       `json:"streetCorridorId,omitempty"`
@@ -116,6 +124,17 @@ func validateAssemblyBuilding(
 	}
 	if err := building.Sign.Validate(); err != nil {
 		return err
+	}
+	if anchor := building.SignAnchor; anchor != nil {
+		if !isValidSpatialPoint(anchor.LocalPosition) {
+			return bizerr.Parameter("建筑名牌挂点坐标无效")
+		}
+		if anchor.Yaw != nil && (math.IsNaN(*anchor.Yaw) || math.IsInf(*anchor.Yaw, 0) || math.Abs(*anchor.Yaw) > math.Pi*4) {
+			return bizerr.Parameter("建筑名牌挂点偏航角无效")
+		}
+		if anchor.Scale != nil && (math.IsNaN(*anchor.Scale) || math.IsInf(*anchor.Scale, 0) || *anchor.Scale <= 0 || *anchor.Scale > 50) {
+			return bizerr.Parameter("建筑名牌挂点缩放无效")
+		}
 	}
 	codeKey := strings.ToUpper(building.Code)
 	if _, dup := usedBuildingCodes[codeKey]; dup {

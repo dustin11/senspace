@@ -93,6 +93,8 @@ type terrainShape struct {
 	Holes    [][][]float64         `json:"holes,omitempty"`
 	Path     [][]float64           `json:"path,omitempty"`
 	Sections []terrainShapeSection `json:"sections,omitempty"`
+	// 墙体朝室内的局部面，edge 表示挤出轮廓的第一条边。
+	InteriorFace *string `json:"interiorFace,omitempty"`
 	// UV 遮蔽随形状存档；零值保持普通表面的材质和几何共享。
 	UVOcclusion [][]int           `json:"uvOcclusion,omitempty"`
 	LoftPoints  [][][]float64     `json:"loftPoints,omitempty"`
@@ -195,6 +197,18 @@ func validateTerrainShapeDepth(id string, shape *terrainShape, depth int, budget
 	}
 	if shape.Sampling != "" && (id != "shape-prism" || (shape.Sampling != "faceted" && shape.Sampling != "smooth")) {
 		return bizerr.Parameter("只有棱台可声明棱面或圆滑采样")
+	}
+	if face := shape.InteriorFace; face != nil {
+		// 旧版村舍侧墙开窗后转为旋转过的挤出体，原 X 轴内墙面对应局部 Z 轴。
+		if id == "shape-extrude" && shape.Name == "村舍侧墙" && (*face == "x" || *face == "-x") {
+			*face = strings.Replace(*face, "x", "z", 1)
+		}
+		zFace := *face == "z" || *face == "-z"
+		boxFace := id == "shape-box" && (zFace || *face == "x" || *face == "-x")
+		extrudeFace := id == "shape-extrude" && (zFace || *face == "edge")
+		if !boxFace && !extrudeFace {
+			return bizerr.Parameter("内墙面方向无效")
+		}
 	}
 	if grid := shape.UVOcclusion; grid != nil {
 		if len(grid) < 2 || len(grid) > 32 || len(grid[0]) < 2 || len(grid[0]) > 32 {

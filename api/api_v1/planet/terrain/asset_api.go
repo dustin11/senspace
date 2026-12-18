@@ -30,6 +30,7 @@ var (
 	deleteTerrainAsset            = terrain_service.DeleteAsset
 	getTerrainAssetCatalog        = terrain_service.GetAITerrainCatalog
 	getContinentManifest          = terrain_service.GetContinentManifest
+	listOfficialContinents        = terrain_service.ListOfficialContinents
 	resolveContinentFile          = terrain_service.ResolveContinentFileAccess
 )
 
@@ -150,7 +151,17 @@ func serveTerrainAssetAccess(c *gin.Context, access *terrain_service.AssetFileAc
 	c.Data(http.StatusOK, access.MimeType, raw)
 }
 
-// GetContinentManifest 返回单个大陆空间的自包含私有资产总清单（官方 fairytale 与用户自建大陆统一协议）。
+// ListOfficialContinents 返回当前服务可用的全部官方大陆摘要列表（前端动态发现，零硬编码大陆清单）。
+func ListOfficialContinents(c *gin.Context) {
+	items, err := listOfficialContinents()
+	if err != nil {
+		e.PanicServerErr(err)
+	}
+	c.Header("Cache-Control", "public, max-age=60")
+	app.Response(c, e.SuccessData(items))
+}
+
+// GetContinentManifest 返回单个大陆空间的自包含私有资产总清单（官方与用户自建大陆统一协议）。
 func GetContinentManifest(c *gin.Context) {
 	continentID := c.Param("id")
 	manifest, etag, err := getContinentManifest(continentID, optionalCallerUserID(c))

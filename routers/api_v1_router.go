@@ -124,6 +124,7 @@ func SetupApiV1Router(router *gin.Engine) {
 		middleware.OptionalAuth(),
 	)
 	{
+		terrainContinentPublicRouter.GET("/official", terrain_api.ListOfficialContinents)
 		terrainContinentPublicRouter.GET("/:id/manifest", terrain_api.GetContinentManifest)
 		terrainContinentPublicRouter.GET("/:id/files/*filepath", terrain_api.GetContinentFile)
 	}

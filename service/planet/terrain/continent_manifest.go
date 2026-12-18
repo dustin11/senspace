@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"senspace/domain"
+	"senspace/domain/ds"
 	terrain_domain "senspace/domain/planet/terrain"
 	"senspace/pkg/bizerr"
 	"senspace/service/planet/snapshot"
@@ -18,23 +19,36 @@ import (
 
 const ContinentManifestSchemaVersion = 1
 
-// ContinentKitItemManifest 描述多节点 Kit GLB 内单个逻辑部件的局部安装原点、尺寸与三档偏移摘要。
-type ContinentKitItemManifest struct {
-	LegacyId   string        `json:"legacyId,omitempty"`
-	Parts      []string      `json:"parts,omitempty"`
-	Origin     [3]float64    `json:"origin"`
-	Size       [3]float64    `json:"size"`
-	LodOffsets [][3]float64  `json:"lodOffsets"`
-	LodHashes  [3]string     `json:"lodHashes"`
-	DataKey    string        `json:"dataKey,omitempty"`
+// ContinentInteractionAnchor 描述大陆模型上的通用局部交互挂点（如抚摸/点击锚点），免硬编码模型 ID。
+type ContinentInteractionAnchor struct {
+	LocalPosition [3]float64 `json:"localPosition"`
 }
 
-// ContinentKitPackManifest 描述大陆私有三档多节点 Kit GLB 资源包（官方 fairytale 与用户大陆共用同一结构）。
+// ContinentKitItemManifest 描述多节点 Kit GLB 内单个逻辑部件的局部安装原点、尺寸、三档偏移与声明式渲染元数据。
+type ContinentKitItemManifest struct {
+	LegacyId               string                                `json:"legacyId,omitempty"`
+	Parts                  []string                              `json:"parts,omitempty"`
+	Origin                 [3]float64                            `json:"origin"`
+	Size                   [3]float64                            `json:"size"`
+	LodOffsets             [][3]float64                          `json:"lodOffsets"`
+	LodHashes              [3]string                             `json:"lodHashes"`
+	DataKey                string                                `json:"dataKey,omitempty"`
+	DisableBatching        bool                                  `json:"disableBatching,omitempty"`
+	CustomShader           string                                `json:"customShader,omitempty"`
+	WindFoliage            bool                                  `json:"windFoliage,omitempty"`
+	IndoorPlant            bool                                  `json:"indoorPlant,omitempty"`
+	LodSwitchDistance      *float64                              `json:"lodSwitchDistance,omitempty"`
+	FocusAsPlatformSurface bool                                  `json:"focusAsPlatformSurface,omitempty"`
+	InteractionAnchors     map[string]ContinentInteractionAnchor `json:"interactionAnchors,omitempty"`
+}
+
+// ContinentKitPackManifest 描述大陆私有三档多节点 Kit GLB 资源包（官方与用户大陆共用同一结构）。
 type ContinentKitPackManifest struct {
-	PackId    string                              `json:"packId"`
-	Lods      [3]string                           `json:"lods"`
-	LodHashes [3]string                           `json:"lodHashes,omitempty"`
-	Items     map[string]ContinentKitItemManifest `json:"items"`
+	PackId       string                              `json:"packId"`
+	LegacyPackId string                              `json:"legacyPackId,omitempty"`
+	Lods         [3]string                           `json:"lods"`
+	LodHashes    [3]string                           `json:"lodHashes,omitempty"`
+	Items        map[string]ContinentKitItemManifest `json:"items"`
 }
 
 // ContinentSingleModelManifest 描述大陆私有单文件模型（支持三档 LOD 自动减面 URL）。
@@ -54,22 +68,24 @@ type ContinentSingleModelManifest struct {
 	Collision     *AssetCollisionDescriptor `json:"collision,omitempty"`
 }
 
-// ContinentMaterialManifest 描述大陆私有 PBR 材质（支持 basecolor + 可选 normal/roughness 打包 KTX2 与旧纹理集别名）。
+// ContinentMaterialManifest 描述大陆私有 PBR 材质（支持 basecolor + 可选 normal/roughness 打包 KTX2 与声明式着色标记）。
 type ContinentMaterialManifest struct {
-	Id               string   `json:"id"`
-	LegacyTextureSet string   `json:"legacyTextureSet,omitempty"`
-	LegacyAssetDir   string   `json:"legacyAssetDir,omitempty"`
-	Name             string   `json:"name,omitempty"`
-	Format           string   `json:"format"`
-	ContentHash      string   `json:"contentHash,omitempty"`
-	BaseColorUrl     string   `json:"baseColorUrl"`
-	Ktx2Url          string   `json:"ktx2Url,omitempty"`
-	NormalUrl        string   `json:"normalUrl,omitempty"`
-	NormalFormat     string   `json:"normalFormat,omitempty"`
-	Repeat           bool     `json:"repeat"`
-	Roughness        float64  `json:"roughness"`
-	RoughnessStorage string   `json:"roughnessStorage,omitempty"`
-	BaseColorHex     string   `json:"baseColorHex,omitempty"`
+	Id                 string   `json:"id"`
+	LegacyTextureSet   string   `json:"legacyTextureSet,omitempty"`
+	LegacyAssetDir     string   `json:"legacyAssetDir,omitempty"`
+	Name               string   `json:"name,omitempty"`
+	Format             string   `json:"format"`
+	ContentHash        string   `json:"contentHash,omitempty"`
+	BaseColorUrl       string   `json:"baseColorUrl"`
+	Ktx2Url            string   `json:"ktx2Url,omitempty"`
+	NormalUrl          string   `json:"normalUrl,omitempty"`
+	NormalFormat       string   `json:"normalFormat,omitempty"`
+	Repeat             bool     `json:"repeat"`
+	Roughness          float64  `json:"roughness"`
+	RoughnessStorage   string   `json:"roughnessStorage,omitempty"`
+	BaseColorHex       string   `json:"baseColorHex,omitempty"`
+	ShaderEffect       string   `json:"shaderEffect,omitempty"`
+	PolygonOffsetUnits *float64 `json:"polygonOffsetUnits,omitempty"`
 }
 
 // ContinentDataManifest 描述大陆私有辅助二进制或 JSON 文件（如叶冠紧凑点云 .bin 与自定义碰撞数据）。
@@ -81,7 +97,41 @@ type ContinentDataManifest struct {
 	Url            string `json:"url"`
 }
 
-// ContinentAssetManifest 为单个大陆空间的自包含私有资产总清单（官方 fairytale 与用户自建大陆统一采用此协议）。
+// ContinentPaletteItemManifest 描述大陆可投放建筑或建筑构件的通用菜单项（由前端动态读取，免硬编码）。
+type ContinentPaletteItemManifest struct {
+	Id           string `json:"id"`
+	Label        string `json:"label"`
+	Construction bool   `json:"construction,omitempty"`
+	VariantSeed  *int   `json:"variantSeed,omitempty"`
+}
+
+// ContinentPaletteGroupManifest 描述大陆专属建造菜单分组（如“童话建筑”“建筑构件”）。
+type ContinentPaletteGroupManifest struct {
+	Label string                           `json:"label"`
+	Items []ContinentPaletteItemManifest   `json:"items"`
+}
+
+// ContinentWorldTemplateMeta 描述大陆可作为完整世界模板投放的摘要元数据（供前端动态发现，免硬编码官方模板列表）。
+type ContinentWorldTemplateMeta struct {
+	Label             string     `json:"label"`
+	ActionLabel       string     `json:"actionLabel"`
+	FocusLabel        string     `json:"focusLabel,omitempty"`
+	Extent            [3]float64 `json:"extent"`
+	DefaultMaterialId string     `json:"defaultMaterialId"`
+	PackageDataKey    string     `json:"packageDataKey,omitempty"`
+}
+
+// OfficialContinentSummary 为官方大陆目录接口返回的轻量条目。
+type OfficialContinentSummary struct {
+	ContinentId   string                        `json:"continentId"`
+	Name          string                        `json:"name"`
+	Revision      int64                         `json:"revision"`
+	ContentHash   string                        `json:"contentHash,omitempty"`
+	WorldTemplate *ContinentWorldTemplateMeta   `json:"worldTemplate,omitempty"`
+	TemplateUrl   string                        `json:"templateUrl,omitempty"`
+}
+
+// ContinentAssetManifest 为单个大陆空间的自包含私有资产总清单（官方与用户自建大陆统一采用此协议）。
 type ContinentAssetManifest struct {
 	SchemaVersion int                                     `json:"schemaVersion"`
 	ContinentId   string                                  `json:"continentId"`
@@ -91,10 +141,12 @@ type ContinentAssetManifest struct {
 	Revision      int64                                   `json:"revision"`
 	ContentHash   string                                  `json:"contentHash"`
 	UpdatedAt     string                                  `json:"updatedAt"`
+	WorldTemplate *ContinentWorldTemplateMeta             `json:"worldTemplate,omitempty"`
 	Packs         map[string]ContinentKitPackManifest     `json:"packs"`
 	Models        map[string]ContinentSingleModelManifest `json:"models"`
 	Materials     map[string]ContinentMaterialManifest    `json:"materials"`
 	Data          map[string]ContinentDataManifest        `json:"data"`
+	PaletteGroups []ContinentPaletteGroupManifest         `json:"paletteGroups,omitempty"`
 }
 
 // BuildContinentFileURL 返回大陆私有空间内静态资产文件的公开访问 URL（后端鉴权后由 Nginx X-Accel-Redirect 零拷贝直出）。
@@ -223,9 +275,6 @@ func GetContinentManifest(rawContinentID string, callerUserID uint64) (*Continen
 		Models:        map[string]ContinentSingleModelManifest{},
 		Materials:     map[string]ContinentMaterialManifest{},
 		Data:          map[string]ContinentDataManifest{},
-	}
-	if cid == FairytaleContinentID {
-		manifest.Origin = AssetOriginOfficial
 	}
 
 	hasSource := false
@@ -366,9 +415,114 @@ func GetContinentManifest(rawContinentID string, callerUserID uint64) (*Continen
 	return manifest, etag, nil
 }
 
+// IsOfficialContinent 判断指定大陆空间是否归属官方保护资产（由磁盘清单或数据库 origin 字段决定，不按具体大陆 ID 特判）。
+func IsOfficialContinent(continentID string) bool {
+	cid := NormalizeContinentID(continentID)
+	if !IsValidContinentID(cid) {
+		return false
+	}
+	if diskManifest, err := readDiskContinentManifest(cid); err == nil && diskManifest != nil && diskManifest.Origin == AssetOriginOfficial {
+		return true
+	}
+	if domain.Db != nil {
+		var count int64
+		if err := domain.Db.Model(&terrain_domain.Asset{}).
+			Where("scope = ? AND owner_continent_id = ? AND origin = ? AND status = ?",
+				AssetScopeContinent, cid, AssetOriginOfficial, AssetStatusReady).
+			Count(&count).Error; err == nil && count > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// ListOfficialContinents 动态扫描全部官方大陆清单摘要（支持任意数量官方大陆零代码热插拔）。
+func ListOfficialContinents() ([]OfficialContinentSummary, error) {
+	continentsRoot := filepath.Join(ds.TerrainAssetsRoot(), "continents")
+	entries, err := os.ReadDir(continentsRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return []OfficialContinentSummary{}, nil
+		}
+		return nil, err
+	}
+	results := make([]OfficialContinentSummary, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		cid := NormalizeContinentID(entry.Name())
+		if !IsValidContinentID(cid) {
+			continue
+		}
+		diskManifest, derr := readDiskContinentManifest(cid)
+		if derr != nil || diskManifest == nil || diskManifest.Origin != AssetOriginOfficial {
+			continue
+		}
+		name := strings.TrimSpace(diskManifest.Name)
+		if name == "" {
+			name = cid
+		}
+		summary := OfficialContinentSummary{
+			ContinentId:   cid,
+			Name:          name,
+			Revision:      diskManifest.Revision,
+			ContentHash:   diskManifest.ContentHash,
+			WorldTemplate: diskManifest.WorldTemplate,
+		}
+		if diskManifest.WorldTemplate != nil {
+			key := strings.TrimSpace(diskManifest.WorldTemplate.PackageDataKey)
+			if key == "" {
+				key = "world-template"
+			}
+			if dataItem, ok := diskManifest.Data[key]; ok {
+				summary.TemplateUrl = dataItem.Url
+			}
+		}
+		results = append(results, summary)
+	}
+	return results, nil
+}
+
+// ListContinentClaimedLegacyIDs 汇总磁盘上所有大陆清单声明占用的历史旧 ID（用于将大陆私有资产从公共 AI 目录中隔离）。
+func ListContinentClaimedLegacyIDs() map[string]struct{} {
+	claimed := map[string]struct{}{}
+	continentsRoot := filepath.Join(ds.TerrainAssetsRoot(), "continents")
+	entries, err := os.ReadDir(continentsRoot)
+	if err != nil {
+		return claimed
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		cid := NormalizeContinentID(entry.Name())
+		if !IsValidContinentID(cid) {
+			continue
+		}
+		m, derr := readDiskContinentManifest(cid)
+		if derr != nil || m == nil {
+			continue
+		}
+		for _, pack := range m.Packs {
+			for _, item := range pack.Items {
+				if item.LegacyId != "" {
+					claimed[item.LegacyId] = struct{}{}
+				}
+			}
+		}
+		for _, mat := range m.Materials {
+			if mat.LegacyTextureSet != "" {
+				claimed[mat.LegacyTextureSet] = struct{}{}
+			}
+		}
+	}
+	return claimed
+}
+
 func isContinentPubliclyReadable(continentID string, callerUserID uint64) bool {
 	cid := NormalizeContinentID(continentID)
-	if cid == FairytaleContinentID {
+	if diskManifest, err := readDiskContinentManifest(cid); err == nil && diskManifest != nil && diskManifest.Origin == AssetOriginOfficial {
 		return true
 	}
 	if domain.Db == nil {

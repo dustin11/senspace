@@ -31,7 +31,7 @@ import (
 
 const (
 	// 当前支持的地形状态结构版本。
-	currentSchemaVersion = 10
+	currentSchemaVersion = 11
 	// 单个地形状态允许的最大字节数（8 MiB）。
 	maxStateBytes = 8 * 1024 * 1024
 	// MaxSaveRequestBodyBytes 限制地形发布 HTTP 请求体上限，为外层信封预留 256 KiB。
@@ -67,7 +67,11 @@ const (
 	maxVegetationCoverageTiles  = 384
 	// 公开读取触发旧数据惰性迁移时的最大 CAS 重试次数。
 	maxGetPublishedMigrateRetries = 5
+	// 发布合并时若遇并发写入的最大 CAS 重试次数。
+	maxSavePublishedMergeRetries = 3
 )
+
+var errTerrainRevisionChanged = errors.New("terrain revision changed concurrently")
 
 // 空地形状态的规范 JSON 表示。
 var emptyState = json.RawMessage(`{"platforms":[],"objects":[],"assemblies":[],"prefabs":[],"vegetationPatches":[],"vegetationCoverageLayers":[]}`)
@@ -146,24 +150,26 @@ type terrainValleyPlacement struct {
 
 // terrainPlatformTheme 保存通用地块主题扩展配置。
 type terrainPlatformTheme struct {
-	Id            string                        `json:"id"`
-	Placement     *terrainValleyPlacement       `json:"placement,omitempty"`
-	Params        map[string]float64            `json:"params,omitempty"`
-	Environment   *terrainPlatformEnvironment   `json:"environment,omitempty"`
-	DefaultCamera *terrainPlatformDefaultCamera `json:"defaultCamera,omitempty"`
+	Id               string                        `json:"id"`
+	Placement        *terrainValleyPlacement       `json:"placement,omitempty"`
+	Params           map[string]float64            `json:"params,omitempty"`
+	Environment      *terrainPlatformEnvironment   `json:"environment,omitempty"`
+	GroundPigment    *terrainPlatformGroundPigment `json:"groundPigment,omitempty"`
+	WaterwaysDataKey string                        `json:"waterwaysDataKey,omitempty"`
+	DefaultCamera    *terrainPlatformDefaultCamera `json:"defaultCamera,omitempty"`
 }
 
 type terrainPlatform struct {
 	Theme         *terrainPlatformTheme `json:"theme,omitempty"`
 	SurfaceBlend  *terrainSurfaceBlend  `json:"surfaceBlend,omitempty"`
 	Id            string                `json:"id"`
-	Kind          string                  `json:"kind"`
-	ContinentCode string                  `json:"continentCode,omitempty"`
-	ContinentName string                  `json:"continentName,omitempty"`
-	MaterialId    string                  `json:"materialId"`
-	Transform     terrainTransform        `json:"transform"`
-	HeightField   terrainHeightField      `json:"heightField"`
-	Fence         *terrainFence           `json:"fence,omitempty"`
+	Kind          string                `json:"kind"`
+	ContinentCode string                `json:"continentCode,omitempty"`
+	ContinentName string                `json:"continentName,omitempty"`
+	MaterialId    string                `json:"materialId"`
+	Transform     terrainTransform      `json:"transform"`
+	HeightField   terrainHeightField    `json:"heightField"`
+	Fence         *terrainFence         `json:"fence,omitempty"`
 	// 非破坏式山地定义。
 	Mountains []terrainMountain `json:"mountains,omitempty"`
 	// 正式道路通行截面，首载先恢复洞形，再由道路源校准。
@@ -195,6 +201,8 @@ type terrainObject struct {
 	SurfaceAttachment *terrainSurfaceAnchor `json:"surfaceAttachment,omitempty"`
 	// 参数化形状源数据，随预制体一起保存。
 	Shape *terrainShape `json:"shape,omitempty"`
+	// 可选模型自带的道路接驳平台（随模型姿态变换）。
+	RoadHub *terrainRoadHub `json:"roadHub,omitempty"`
 }
 
 // terrainAssembly 保存一组物件的稳定编辑关系。
@@ -205,6 +213,7 @@ type terrainAssembly struct {
 	Transform terrainTransform     `json:"transform"`
 	MemberIds []string             `json:"memberIds"`
 	Building  *terrainBuildingMeta `json:"building,omitempty"`
+	RoadHubs  []terrainRoadHub     `json:"roadHubs,omitempty"`
 }
 
 // terrainPrefabPart 保存相对预制体枢轴的一个部件。
@@ -216,8 +225,9 @@ type terrainPrefabPart struct {
 	SurfaceHostPartIndex  *int              `json:"surfaceHostPartIndex,omitempty"`
 	SurfaceLocalTransform *terrainTransform `json:"surfaceLocalTransform,omitempty"`
 	// 参数化形状源数据，随预制体一起保存。
-	Shape  *terrainShape `json:"shape,omitempty"`
-	RoomId string        `json:"roomId,omitempty"`
+	Shape   *terrainShape   `json:"shape,omitempty"`
+	RoomId  string          `json:"roomId,omitempty"`
+	RoadHub *terrainRoadHub `json:"roadHub,omitempty"`
 }
 
 // terrainPrefabVegetationPatch 保存相对具体预制体宿主部件的网格锚点。
@@ -407,7 +417,7 @@ func validateTerrainOwner(db *gorm.DB, planetId int, userId uint64) error {
 	return nil
 }
 
-// 校验星球真实归属并以乐观锁保存地形。
+// 校验星球真实归属并以乐观锁保存地形；若提交修订落后于服务端且磁盘存在对应历史快照，自动完成三方合并后发布。
 func SavePublished(
 	planetId int,
 	request SaveRequest,
@@ -422,7 +432,7 @@ func SavePublished(
 	if request.ExpectedRevision < 0 {
 		return nil, bizerr.Parameter("expectedRevision无效")
 	}
-	if request.SchemaVersion != currentSchemaVersion {
+	if !SupportsSchemaVersion(request.SchemaVersion) {
 		return nil, bizerr.Parameter("不支持的地形结构版本")
 	}
 	if len(request.State) == 0 || len(request.State) > maxStateBytes {
@@ -435,51 +445,162 @@ func SavePublished(
 	if err := validateTerrainOwner(domain.Db, planetId, user.Id); err != nil {
 		return nil, err
 	}
-	normalizedState, err := validateState(request.State)
-	if err != nil {
+	// 严格校验客户端原始 JSON 结构（含未知字段位置提示），确保畸形请求在合并前即刻失败。
+	if _, _, err := decodeSubmittedTerrainState(request.State); err != nil {
 		return nil, err
-	}
-	spatialEntries, err := extractTerrainSpatialAddresses(normalizedState)
-	if err != nil {
-		return nil, fmt.Errorf("extract terrain spatial addresses: %w", err)
 	}
 
-	referencedAssetIDs := ExtractReferencedAssetIDsFromTerrainJSON(normalizedState)
-	if err := ValidateReferencedAssetsWritableByUser(referencedAssetIDs, user.Id, false); err != nil {
-		return nil, err
-	}
 	var saved terrain_domain.Document
 	var orphanAssetIDs []string
-	err = domain.Db.Transaction(func(tx *gorm.DB) error {
-		if err := validateTerrainOwner(tx, planetId, user.Id); err != nil {
-			return err
+	for attempt := 0; attempt < maxSavePublishedMergeRetries; attempt++ {
+		var currentRow terrain_domain.Document
+		hasExisting := true
+		preErr := domain.Db.Select("planet_id", "revision", "schema_version", "state_json").
+			First(&currentRow, "planet_id = ?", planetId).Error
+		if errors.Is(preErr, gorm.ErrRecordNotFound) {
+			hasExisting = false
+		} else if preErr != nil {
+			return nil, preErr
 		}
 
-		var current terrain_domain.Document
-		findErr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			First(&current, "planet_id = ?", planetId).Error
-		if errors.Is(findErr, gorm.ErrRecordNotFound) {
+		submitted, packed, err := decodeSubmittedTerrainState(request.State)
+		if err != nil {
+			return nil, err
+		}
+
+		var candidate *terrainState
+		if !hasExisting {
 			if request.ExpectedRevision != 0 {
-				return bizerr.Conflict("地形版本已更新，请重新加载")
+				return nil, bizerr.Conflict("地形版本已更新，请重新加载")
 			}
-			now := time.Now().UTC()
+			candidate = &submitted
+		} else {
+			if currentRow.SchemaVersion > currentSchemaVersion {
+				return nil, bizerr.Conflict("已存地形格式较新，请更新服务端")
+			}
+			if request.ExpectedRevision == 0 || request.ExpectedRevision > currentRow.Revision {
+				return nil, bizerr.Conflict("地形版本已更新，请重新加载")
+			}
+			if request.ExpectedRevision == currentRow.Revision {
+				if request.SchemaVersion < currentSchemaVersion {
+					currentState, err := decodeStoredTerrainState(json.RawMessage(currentRow.StateJson))
+					if err != nil {
+						return nil, fmt.Errorf("decode previous terrain: %w", err)
+					}
+					restoreV11Fields(&submitted, currentState)
+				}
+				candidate = &submitted
+			} else {
+				baseState, found, err := LoadPublishedSnapshotStateByRevision(planetId, request.ExpectedRevision)
+				if err != nil {
+					return nil, err
+				}
+				if !found {
+					return nil, bizerr.Conflict("地形版本落后过多，未找到历史基准，请刷新页面同步最新版本")
+				}
+				currentState, err := decodeStoredTerrainState(json.RawMessage(currentRow.StateJson))
+				if err != nil {
+					return nil, fmt.Errorf("decode current terrain: %w", err)
+				}
+				merged := mergeTerrainStates(baseState, currentState, &submitted)
+				if request.SchemaVersion < currentSchemaVersion {
+					restoreV11Fields(merged, currentState)
+				}
+				candidate = merged
+			}
+		}
+
+		normalizedState, err := validateDecodedTerrainState(candidate, packed)
+		if err != nil {
+			return nil, err
+		}
+		spatialEntries, err := extractTerrainSpatialAddresses(normalizedState)
+		if err != nil {
+			return nil, fmt.Errorf("extract terrain spatial addresses: %w", err)
+		}
+		referencedAssetIDs := ExtractReferencedAssetIDsFromTerrainJSON(normalizedState)
+		if err := ValidateReferencedAssetsWritableByUser(referencedAssetIDs, user.Id, false); err != nil {
+			return nil, err
+		}
+
+		txErr := domain.Db.Transaction(func(tx *gorm.DB) error {
+			if err := validateTerrainOwner(tx, planetId, user.Id); err != nil {
+				return err
+			}
+
+			var current terrain_domain.Document
+			findErr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				First(&current, "planet_id = ?", planetId).Error
+			if errors.Is(findErr, gorm.ErrRecordNotFound) {
+				if hasExisting || request.ExpectedRevision != 0 {
+					return bizerr.Conflict("地形版本已更新，请重新加载")
+				}
+				now := time.Now().UTC()
+				hash := sha256.Sum256(normalizedState)
+				saved = terrain_domain.Document{
+					PlanetId:      planetId,
+					SchemaVersion: currentSchemaVersion,
+					Revision:      1,
+					StateJson:     string(normalizedState),
+					ContentHash:   hex.EncodeToString(hash[:]),
+					CreatInfo: domain.CreatInfo{
+						CreatedAt: now,
+						CreatedBy: user.Id,
+					},
+					UpdateInfo: domain.UpdateInfo{
+						UpdatedAt: now,
+						UpdatedBy: user.Id,
+					},
+				}
+				if err := tx.Create(&saved).Error; err != nil {
+					return err
+				}
+				if err := address_service.SyncDomainAddressesTx(
+					tx,
+					planetId,
+					address_domain.SourceDomainTerrain,
+					spatialEntries,
+					user.Id,
+				); err != nil {
+					return err
+				}
+				var refErr error
+				orphanAssetIDs, refErr = SyncAssetRefsForTarget(tx, AssetRefTypePlanet, strconv.Itoa(planetId), referencedAssetIDs)
+				return refErr
+			}
+			if findErr != nil {
+				return findErr
+			}
+			if !hasExisting || current.Revision != currentRow.Revision {
+				return errTerrainRevisionChanged
+			}
+			if current.SchemaVersion > currentSchemaVersion {
+				return bizerr.Conflict("已存地形格式较新，请更新服务端")
+			}
+			removedPlatformIds, err := findRemovedPlatformIds(
+				json.RawMessage(current.StateJson),
+				normalizedState,
+			)
+			if err != nil {
+				return fmt.Errorf("resolve removed terrain platforms: %w", err)
+			}
+
 			hash := sha256.Sum256(normalizedState)
-			saved = terrain_domain.Document{
-				PlanetId:      planetId,
-				SchemaVersion: request.SchemaVersion,
-				Revision:      1,
-				StateJson:     string(normalizedState),
-				ContentHash:   hex.EncodeToString(hash[:]),
-				CreatInfo: domain.CreatInfo{
-					CreatedAt: now,
-					CreatedBy: user.Id,
-				},
-				UpdateInfo: domain.UpdateInfo{
-					UpdatedAt: now,
-					UpdatedBy: user.Id,
-				},
+			current.SchemaVersion = currentSchemaVersion
+			current.Revision++
+			current.StateJson = string(normalizedState)
+			current.ContentHash = hex.EncodeToString(hash[:])
+			current.UpdatedAt = time.Now().UTC()
+			current.UpdatedBy = user.Id
+			if err := tx.Save(&current).Error; err != nil {
+				return err
 			}
-			if err := tx.Create(&saved).Error; err != nil {
+			if err := road_service.RemovePlatformAnchorsTx(
+				tx,
+				planetId,
+				removedPlatformIds,
+				user.Id,
+			); err != nil {
 				return err
 			}
 			if err := address_service.SyncDomainAddressesTx(
@@ -493,68 +614,28 @@ func SavePublished(
 			}
 			var refErr error
 			orphanAssetIDs, refErr = SyncAssetRefsForTarget(tx, AssetRefTypePlanet, strconv.Itoa(planetId), referencedAssetIDs)
-			return refErr
+			if refErr != nil {
+				return refErr
+			}
+			saved = current
+			return nil
+		})
+		if errors.Is(txErr, errTerrainRevisionChanged) {
+			continue
 		}
-		if findErr != nil {
-			return findErr
+		if txErr != nil {
+			return nil, txErr
 		}
-		if current.Revision != request.ExpectedRevision {
-			return bizerr.Conflict("地形版本已更新，请重新加载")
-		}
-		removedPlatformIds, err := findRemovedPlatformIds(
-			json.RawMessage(current.StateJson),
-			normalizedState,
-		)
+		EnqueueDelayedAssetGC(orphanAssetIDs, DefaultContinentAssetGCGrace)
+		response, err := terrainResponseWithObjects(mapDocument(saved))
 		if err != nil {
-			return fmt.Errorf("resolve removed terrain platforms: %w", err)
+			return nil, err
 		}
-
-		hash := sha256.Sum256(normalizedState)
-		current.SchemaVersion = request.SchemaVersion
-		current.Revision++
-		current.StateJson = string(normalizedState)
-		current.ContentHash = hex.EncodeToString(hash[:])
-		current.UpdatedAt = time.Now().UTC()
-		current.UpdatedBy = user.Id
-		if err := tx.Save(&current).Error; err != nil {
-			return err
-		}
-		if err := road_service.RemovePlatformAnchorsTx(
-			tx,
-			planetId,
-			removedPlatformIds,
-			user.Id,
-		); err != nil {
-			return err
-		}
-		if err := address_service.SyncDomainAddressesTx(
-			tx,
-			planetId,
-			address_domain.SourceDomainTerrain,
-			spatialEntries,
-			user.Id,
-		); err != nil {
-			return err
-		}
-		var refErr error
-		orphanAssetIDs, refErr = SyncAssetRefsForTarget(tx, AssetRefTypePlanet, strconv.Itoa(planetId), referencedAssetIDs)
-		if refErr != nil {
-			return refErr
-		}
-		saved = current
-		return nil
-	})
-	if err != nil {
-		return nil, err
+		// 发布成功后立即原子落盘预压缩快照并清理超限旧版本；快照写入失败不影响数据库发布成功，后续公开读取可自愈。
+		_ = WritePublishedSnapshot(planetId, response)
+		return response, nil
 	}
-	EnqueueDelayedAssetGC(orphanAssetIDs, DefaultContinentAssetGCGrace)
-	response, err := terrainResponseWithObjects(mapDocument(saved))
-	if err != nil {
-		return nil, err
-	}
-	// 发布成功后立即原子落盘预压缩快照并清理旧版本；快照写入失败不影响数据库发布成功，后续公开读取可自愈。
-	_ = WritePublishedSnapshot(planetId, response)
-	return response, nil
+	return nil, bizerr.Conflict("地形正在并发保存，请稍后重试")
 }
 
 // findRemovedPlatformIds 比较前后状态，只返回本次真正删除的平台。
@@ -585,12 +666,17 @@ func findRemovedPlatformIds(
 
 // 校验完整结构、有限姿态、预设白名单与记录上限。
 func validateState(state json.RawMessage) (json.RawMessage, error) {
+	return validateStateWithBase(state, nil)
+}
+
+// decodeSubmittedTerrainState 严格解析客户端提交的地形状态并检测未知字段位置。
+func decodeSubmittedTerrainState(state json.RawMessage) (terrainState, bool, error) {
 	if len(state) == 0 || len(state) > maxStateBytes || !json.Valid(state) {
-		return nil, bizerr.Parameter("地形状态无效或过大")
+		return terrainState{}, false, bizerr.Parameter("地形状态无效或过大")
 	}
 	expanded, packed, expandErr := expandTerrainObjectBlock(state)
 	if expandErr != nil {
-		return nil, bizerr.Parameter("地形物件数据无效：" + expandErr.Error())
+		return terrainState{}, false, bizerr.Parameter("地形物件数据无效：" + expandErr.Error())
 	}
 	state = expanded
 	var envelope terrainState
@@ -601,33 +687,39 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 		if strings.HasPrefix(err.Error(), "json: unknown field ") {
 			paths, pathErr := unknownTerrainStateFields(state)
 			if pathErr != nil {
-				return nil, bizerr.Parameter(fmt.Sprintf("地形状态结构无效：%v", pathErr))
+				return terrainState{}, false, bizerr.Parameter(fmt.Sprintf("地形状态结构无效：%v", pathErr))
 			}
 			if len(paths) > 0 {
 				message += " · 未知字段位置：" + strings.Join(paths, "、")
 			}
 		}
-		return nil, bizerr.Parameter(message)
+		return terrainState{}, false, bizerr.Parameter(message)
 	}
 	if err := ensureJsonEnd(decoder); err != nil {
-		return nil, bizerr.Parameter("地形状态必须是对象")
+		return terrainState{}, false, bizerr.Parameter("地形状态必须是对象")
 	}
 	if envelope.Platforms == nil || envelope.Objects == nil {
-		return nil, bizerr.Parameter("地形状态必须包含platforms和objects")
+		return terrainState{}, false, bizerr.Parameter("地形状态必须包含platforms和objects")
 	}
-	// v5 新集合在首个兼容发布中允许缺省，并规范化为空数组。
-	if envelope.Assemblies == nil {
-		envelope.Assemblies = []terrainAssembly{}
+	ensureTerrainStateSlices(&envelope)
+	return envelope, packed, nil
+}
+
+// 先严格解析客户端数据，合并后再统一校验所有字段、引用与容量限制。
+func validateStateWithBase(state json.RawMessage, base *terrainState) (json.RawMessage, error) {
+	envelope, packed, err := decodeSubmittedTerrainState(state)
+	if err != nil {
+		return nil, err
 	}
-	if envelope.Prefabs == nil {
-		envelope.Prefabs = []terrainPrefab{}
+	if base != nil {
+		restoreV11Fields(&envelope, base)
 	}
-	if envelope.VegetationPatches == nil {
-		envelope.VegetationPatches = []terrainVegetationPatch{}
-	}
-	if envelope.VegetationCoverageLayers == nil {
-		envelope.VegetationCoverageLayers = []terrainVegetationCoverageLayer{}
-	}
+	return validateDecodedTerrainState(&envelope, packed)
+}
+
+// validateDecodedTerrainState 对已完成解析或三方合并的地形状态执行全量业务校验、规范化与压缩。
+func validateDecodedTerrainState(envelope *terrainState, packed bool) (json.RawMessage, error) {
+	ensureTerrainStateSlices(envelope)
 	if len(envelope.Platforms) > maxPlatforms {
 		return nil, bizerr.Parameter("地形平面数量超过上限")
 	}
@@ -754,6 +846,9 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 		if err := validateTerrainShapeWithBudget(object.PresetId, object.Shape, shapeBudget); err != nil {
 			return nil, err
 		}
+		if err := validateTerrainRoadHub(object.RoadHub); err != nil {
+			return nil, err
+		}
 		if object.Shape != nil && object.Shape.Rig != nil {
 			objectRigById[object.Id] = object.Shape.Rig
 		}
@@ -833,6 +928,9 @@ func validateState(state json.RawMessage) (json.RawMessage, error) {
 			return nil, err
 		}
 		if err := validateAssemblyBuilding(assembly.Name, assembly.Building, platformIds, usedBuildingCodes, usedRoomUids); err != nil {
+			return nil, err
+		}
+		if err := validateTerrainRoadHubList(assembly.RoadHubs); err != nil {
 			return nil, err
 		}
 	}
@@ -951,6 +1049,9 @@ func validateTerrainPrefabPart(partIndex int, part *terrainPrefabPart, partCount
 		return bizerr.Parameter("地形预制体部件变换无效")
 	}
 	if err := validateTerrainShapeWithBudget(part.PresetId, part.Shape, budget); err != nil {
+		return err
+	}
+	if err := validateTerrainRoadHub(part.RoadHub); err != nil {
 		return err
 	}
 	if part.RoomId != "" && (part.RoomId == "outside" || !roomIDPattern.MatchString(part.RoomId)) {
@@ -1682,7 +1783,10 @@ func mapDocument(document terrain_domain.Document) *DocumentResponse {
 	}
 	state := json.RawMessage(document.StateJson)
 	schemaVersion := document.SchemaVersion
-	if schemaVersion < currentSchemaVersion {
+	// V11 只新增可选字段。升级信封时不重建状态，以免丢失压缩物件、地址计数与原摘要。
+	if schemaVersion == PreviousSchemaVersion {
+		schemaVersion = currentSchemaVersion
+	} else if schemaVersion < PreviousSchemaVersion {
 		var legacy struct {
 			Platforms                json.RawMessage `json:"platforms"`
 			Objects                  json.RawMessage `json:"objects"`

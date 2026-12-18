@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -88,6 +89,7 @@ func TestGetPublishedSnapshotAndAccelRedirect(t *testing.T) {
 		Found:         true,
 	}
 	expectedETag := terrain_service.BuildPublishedETag(7, doc.SchemaVersion, doc.Revision, doc.ContentHash)
+	currentURL := "/api/v1/planet/7/terrain?schemaVersion=" + strconv.Itoa(doc.SchemaVersion)
 
 	fullLoadCount := 0
 	loadPublishedTerrainMeta = func(planetId int) (*terrain_service.PublishedMeta, error) {
@@ -103,7 +105,7 @@ func TestGetPublishedSnapshotAndAccelRedirect(t *testing.T) {
 	router.GET("/api/v1/planet/:planetId/terrain", GetPublished)
 
 	t.Run("missing snapshot falls back to db and self-heals gzip file", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/planet/7/terrain", nil)
+		req := httptest.NewRequest(http.MethodGet, currentURL, nil)
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set(snapshot.AccelHeader, "1")
 		req.Header.Set("Accept-Encoding", "gzip")
@@ -135,7 +137,7 @@ func TestGetPublishedSnapshotAndAccelRedirect(t *testing.T) {
 
 	t.Run("hits X-Accel-Redirect behind Nginx without loading full db state", func(t *testing.T) {
 		before := fullLoadCount
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/planet/7/terrain", nil)
+		req := httptest.NewRequest(http.MethodGet, currentURL, nil)
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set(snapshot.AccelHeader, "1")
 		req.Header.Set("Accept-Encoding", "gzip, br")
@@ -156,7 +158,7 @@ func TestGetPublishedSnapshotAndAccelRedirect(t *testing.T) {
 
 	t.Run("returns 304 on If-None-Match without reading full db state", func(t *testing.T) {
 		before := fullLoadCount
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/planet/7/terrain", nil)
+		req := httptest.NewRequest(http.MethodGet, currentURL, nil)
 		req.Header.Set("If-None-Match", expectedETag)
 		req.Header.Set(snapshot.AccelHeader, "1")
 		req.Header.Set("Accept-Encoding", "gzip")
@@ -173,7 +175,7 @@ func TestGetPublishedSnapshotAndAccelRedirect(t *testing.T) {
 
 	t.Run("direct request without Nginx header gets full JSON response", func(t *testing.T) {
 		before := fullLoadCount
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/planet/7/terrain", nil)
+		req := httptest.NewRequest(http.MethodGet, currentURL, nil)
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("Accept-Encoding", "gzip")
 		rec := httptest.NewRecorder()
@@ -190,6 +192,44 @@ func TestGetPublishedSnapshotAndAccelRedirect(t *testing.T) {
 		}
 	})
 
+	t.Run("旧版请求不使用新版快照，两个读取版本分别命中自己的 ETag", func(t *testing.T) {
+		oldETag := terrain_service.BuildPublishedETag(7, terrain_service.PreviousSchemaVersion, doc.Revision, doc.ContentHash)
+		for _, suffix := range []string{"", "?schemaVersion=10"} {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/planet/7/terrain"+suffix, nil)
+			req.Header.Set("Accept", "application/json")
+			req.Header.Set("If-None-Match", expectedETag)
+			req.Header.Set(snapshot.AccelHeader, "1")
+			req.Header.Set("Accept-Encoding", "gzip")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK || rec.Header().Get("ETag") != oldETag ||
+				rec.Header().Get("X-Accel-Redirect") != "" || !strings.Contains(rec.Body.String(), `"schemaVersion":10`) {
+				t.Fatal(rec.Code, rec.Header(), rec.Body.String())
+			}
+			before := fullLoadCount
+			for _, tag := range []string{oldETag, "W/" + oldETag} {
+				req.Header.Set("If-None-Match", tag)
+				rec = httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				if rec.Code != http.StatusNotModified || before != fullLoadCount {
+					t.Fatal("旧协议缓存没有命中", tag)
+				}
+			}
+		}
+	})
+
+	t.Run("拒绝超出兼容范围的版本", func(t *testing.T) {
+		for _, version := range []string{"9", "12", "wrong"} {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/planet/7/terrain?schemaVersion="+version, nil)
+			req.Header.Set("Accept", "application/json")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatal(version, rec.Code)
+			}
+		}
+	})
+
 	t.Run("legacy schema version bypasses meta 304 and migrates through GetPublished", func(t *testing.T) {
 		legacyMeta := &terrain_service.PublishedMeta{
 			SchemaVersion: terrain_service.CurrentSchemaVersion() - 1,
@@ -201,7 +241,7 @@ func TestGetPublishedSnapshotAndAccelRedirect(t *testing.T) {
 			return legacyMeta, nil
 		}
 		before := fullLoadCount
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/planet/7/terrain", nil)
+		req := httptest.NewRequest(http.MethodGet, currentURL, nil)
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("If-None-Match", terrain_service.BuildPublishedETag(7, legacyMeta.SchemaVersion, legacyMeta.Revision, legacyMeta.ContentHash))
 		rec := httptest.NewRecorder()

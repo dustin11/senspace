@@ -154,8 +154,15 @@ func TestOptimizeModelGLB_RealGltfpackDecimationAndSmallModelProtection(t *testi
 		if !(res.Lod2Triangles < res.Lod1Triangles && res.Lod1Triangles < 3200) {
 			t.Fatalf("expected strict triangle reduction LOD2(%d) < LOD1(%d) < LOD0(3200)", res.Lod2Triangles, res.Lod1Triangles)
 		}
-		t.Logf("gltfpack real result: raw=%dB -> LOD0=%dB (%d tris), LOD1=%dB (%d tris), LOD2=%dB (%d tris)",
-			len(raw), len(res.Lod0Bytes), res.Lod0Triangles, len(res.Lod1Bytes), res.Lod1Triangles, len(res.Lod2Bytes), res.Lod2Triangles)
+		if res.CollisionMesh == nil || len(res.CollisionMesh.Indices) < 3 {
+			t.Fatalf("expected visual collision mesh extracted from high-poly GLB")
+		}
+		colTris := len(res.CollisionMesh.Indices) / 3
+		if colTris > defaultMaxCollisionMeshTriangles || colTris >= 3200 {
+			t.Fatalf("expected simplified collision mesh tris in (0, %d], got %d", defaultMaxCollisionMeshTriangles, colTris)
+		}
+		t.Logf("gltfpack real result: raw=%dB -> LOD0=%dB (%d tris), LOD1=%dB (%d tris), LOD2=%dB (%d tris), collision=%d tris",
+			len(raw), len(res.Lod0Bytes), res.Lod0Triangles, len(res.Lod1Bytes), res.Lod1Triangles, len(res.Lod2Bytes), res.Lod2Triangles, colTris)
 	})
 
 	t.Run("small handcrafted mesh skips decimation", func(t *testing.T) {
@@ -170,6 +177,16 @@ func TestOptimizeModelGLB_RealGltfpackDecimationAndSmallModelProtection(t *testi
 		}
 		if res.Decimated || len(res.Lod1Bytes) != 0 || len(res.Lod2Bytes) != 0 {
 			t.Fatalf("expected small mesh to skip decimation, got lod1=%d lod2=%d", len(res.Lod1Bytes), len(res.Lod2Bytes))
+		}
+		if res.CollisionMesh == nil || len(res.CollisionMesh.Indices)/3 != 72 {
+			t.Fatalf("expected exact 72-tri collision mesh for lowpoly GLB, got %+v", res.CollisionMesh)
+		}
+		insp, verr := ValidateGLBAsset(raw, true)
+		if verr != nil {
+			t.Fatalf("ValidateGLBAsset lowpoly failed: %v", verr)
+		}
+		if insp.Collision.Kind != "mesh" || insp.Collision.Mesh == nil || len(insp.Collision.Mesh.Indices)/3 != 72 || !insp.Collision.Mesh.Landable {
+			t.Fatalf("expected synchronous lowpoly visual collision mesh on validate, got %+v", insp.Collision)
 		}
 	})
 }

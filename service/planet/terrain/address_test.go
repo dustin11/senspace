@@ -121,3 +121,98 @@ func TestValidateAndExtractTerrainSpatialAddresses(t *testing.T) {
 		t.Fatal("expected continentCode > 16 chars to be rejected")
 	}
 }
+
+func TestTerrainHeightFieldCellSizeOneAndDynamicContinentBounds(t *testing.T) {
+	validOneMeter := `{
+		"platforms": [{
+			"id": "plat-1m",
+			"kind": "platform",
+			"continentCode": "C02",
+			"continentName": "广域1比1大陆",
+			"materialId": "grass",
+			"transform": {"position": [100, -14, 0], "rotation": [0, 0, 0], "scale": [352, 1, 282]},
+			"mountains": [{
+				"id": "mtn-tall",
+				"version": 1,
+				"center": [40, -30],
+				"height": 68,
+				"radius": 32,
+				"rotation": 0,
+				"seed": 42,
+				"sediment": 1,
+				"grass": 1,
+				"gravel": 0.4,
+				"erosion": 1
+			}],
+			"heightField": {
+				"version": 2,
+				"enabled": true,
+				"baseHeight": 0.006,
+				"cellSize": 1,
+				"samplesPerChunk": 64,
+				"heightUnit": 0.005,
+				"zeroCode": 32768,
+				"chunks": [{"x": 0, "z": 0, "encoding": "constant", "code": 32968}],
+				"lakes": [{
+					"id": "lake-deep",
+					"version": 1,
+					"center": [-20, 15],
+					"radius": 36,
+					"width": 28,
+					"depth": 22,
+					"rotation": 0,
+					"geology": "sediment",
+					"seed": 77
+				}]
+			}
+		}],
+		"objects": [],
+		"assemblies": [],
+		"prefabs": [],
+		"vegetationPatches": [],
+		"vegetationCoverageLayers": []
+	}`
+	normalized, err := validateState(json.RawMessage(validOneMeter))
+	if err != nil {
+		t.Fatalf("expected cellSize=1 terrain to pass validation, got %v", err)
+	}
+	metric := strings.Replace(validOneMeter, `"cellSize": 1`, `"cellSize": 1.1`, 1)
+	if _, err := validateState(json.RawMessage(metric)); err != nil {
+		t.Fatalf("expected cellSize=1.1 terrain to pass validation, got %v", err)
+	}
+	entries, err := extractTerrainSpatialAddresses(normalized)
+	if err != nil {
+		t.Fatalf("extractTerrainSpatialAddresses failed: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("expected 1 continent entry, got %d", len(entries))
+	}
+	var bounds struct {
+		Min [3]float64 `json:"min"`
+		Max [3]float64 `json:"max"`
+	}
+	if err := json.Unmarshal([]byte(entries[0].BoundsJson), &bounds); err != nil {
+		t.Fatalf("unmarshal bounds failed: %v", err)
+	}
+	// 平台 Y=-14，湖深 22 -> minY <= -38；山高 68 -> maxY >= 60。
+	if bounds.Min[1] > -38 {
+		t.Fatalf("expected continent minY <= -38 for 22m deep lake, got %v", bounds.Min[1])
+	}
+	if bounds.Max[1] < 60 {
+		t.Fatalf("expected continent maxY >= 60 for 68m mountain, got %v", bounds.Max[1])
+	}
+
+	invalidCellSize := `{
+		"platforms": [{
+			"id": "plat-bad",
+			"kind": "platform",
+			"materialId": "grass",
+			"transform": {"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [64, 1, 64]},
+			"heightField": {"version": 2, "enabled": false, "baseHeight": 0.006, "cellSize": 0.75, "samplesPerChunk": 64, "heightUnit": 0.005, "zeroCode": 32768, "chunks": []}
+		}],
+		"objects": []
+	}`
+	if _, err := validateState(json.RawMessage(invalidCellSize)); err == nil {
+		t.Fatal("expected unsupported cellSize=0.75 to be rejected")
+	}
+}

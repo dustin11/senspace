@@ -412,6 +412,10 @@ func mergeTerrainHeightField(base, current, submitted terrainHeightField) terrai
 	if jsonBytesEqual(submitted, base) {
 		return current
 	}
+	// 格距变更时两份块坐标空间不再等价，直接以本次提交的完整高度场为准，避免混块错位。
+	if current.CellSize != submitted.CellSize && submitted.CellSize != base.CellSize {
+		return submitted
+	}
 	chunks := mergeKeyedSlice(
 		base.Chunks,
 		current.Chunks,

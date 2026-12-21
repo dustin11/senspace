@@ -40,6 +40,8 @@ const (
 	lod1SimplifyErrorCap      = "0.015"
 	lod2SimplifyRatio         = "0.18"
 	lod2SimplifyErrorCap      = "0.035"
+	collisionTargetTriangles  = 480
+	collisionSimplifyErrorCap = "0.015"
 
 	optimizeToolTimeout = 45 * time.Second
 )
@@ -50,7 +52,7 @@ type terrainAssetOptimizePayload struct {
 	AuthorId uint64 `json:"authorId"`
 }
 
-// ModelOptimizeResult 保存 gltfpack 三档优化输出（均为相对 terrain-assets 根目录的路径）。
+// ModelOptimizeResult 保存 gltfpack 三档优化输出与统一视觉碰撞网格。
 type ModelOptimizeResult struct {
 	Lod0Bytes     []byte
 	Lod0Hash      string
@@ -61,6 +63,7 @@ type ModelOptimizeResult struct {
 	Lod2Bytes     []byte
 	Lod2Triangles int
 	Decimated     bool
+	CollisionMesh *AssetCollisionMesh
 }
 
 // TextureOptimizeResult 保存 ktx 编码后的 BasisU KTX2 二进制结果。
@@ -281,6 +284,20 @@ func runModelOptimizeForRow(row terrain_domain.Asset, fullInputPath string) erro
 		current.Lod2FilePath = lod2Path
 		current.Lod1Triangles = res.Lod1Triangles
 		current.Lod2Triangles = res.Lod2Triangles
+		if res.CollisionMesh != nil {
+			var collision AssetCollisionDescriptor
+			if current.CollisionJson != "" {
+				_ = json.Unmarshal([]byte(current.CollisionJson), &collision)
+			}
+			meshCopy := *res.CollisionMesh
+			meshCopy.Landable = collision.SupportSurface
+			meshCopy.HollowShell = boolPtr(!collision.SupportSurface)
+			collision.Kind = "mesh"
+			collision.Mesh = &meshCopy
+			if encoded, cerr := json.Marshal(collision); cerr == nil {
+				current.CollisionJson = string(encoded)
+			}
+		}
 		current.OptimizeStatus = AssetOptimizeStatusReady
 		current.OptimizeError = ""
 		current.UpdatedAt = time.Now()
@@ -407,49 +424,70 @@ func OptimizeModelGLB(gltfpackBin, inputPath string, sourceTriangles int) (*Mode
 	if effectiveSourceTriangles <= 0 {
 		effectiveSourceTriangles = lod0Insp.TriangleCount
 	}
-	// 小型精简手工模型不做减面，防止破坏锐边和细节。
-	if effectiveSourceTriangles < minTrianglesForDecimation {
-		return result, nil
-	}
+	// 2. LOD1 / LOD2：小型精简手工模型跳过渲染减面，防止破坏锐边和细节。
+	if effectiveSourceTriangles >= minTrianglesForDecimation {
+		// LOD1（~40% 面数，锁边界 + 几何误差上限 1.5%）。
+		lod1Path := filepath.Join(workDir, "lod1.glb")
+		if err := runToolCommand(
+			gltfpackBin,
+			"-i", inputPath,
+			"-o", lod1Path,
+			"-si", lod1SimplifyRatio,
+			"-se", lod1SimplifyErrorCap,
+			"-slb", "-cc", "-kn", "-ke",
+		); err == nil {
+			if raw, rerr := os.ReadFile(lod1Path); rerr == nil {
+				if insp, verr := ValidateGLBAsset(raw, false); verr == nil &&
+					insp.TriangleCount > 0 && insp.TriangleCount < effectiveSourceTriangles {
+					result.Lod1Bytes = raw
+					result.Lod1Triangles = insp.TriangleCount
+					result.Decimated = true
+				}
+			}
+		}
 
-	// 2. LOD1（~40% 面数，锁边界 + 几何误差上限 1.5%）。
-	lod1Path := filepath.Join(workDir, "lod1.glb")
-	if err := runToolCommand(
-		gltfpackBin,
-		"-i", inputPath,
-		"-o", lod1Path,
-		"-si", lod1SimplifyRatio,
-		"-se", lod1SimplifyErrorCap,
-		"-slb", "-cc", "-kn", "-ke",
-	); err == nil {
-		if raw, rerr := os.ReadFile(lod1Path); rerr == nil {
-			if insp, verr := ValidateGLBAsset(raw, false); verr == nil &&
-				insp.TriangleCount > 0 && insp.TriangleCount < effectiveSourceTriangles {
-				result.Lod1Bytes = raw
-				result.Lod1Triangles = insp.TriangleCount
-				result.Decimated = true
+		// LOD2（~18% 面数，锁边界 + 几何误差上限 3.5%）。
+		lod2Path := filepath.Join(workDir, "lod2.glb")
+		if err := runToolCommand(
+			gltfpackBin,
+			"-i", inputPath,
+			"-o", lod2Path,
+			"-si", lod2SimplifyRatio,
+			"-se", lod2SimplifyErrorCap,
+			"-slb", "-cc", "-kn", "-ke",
+		); err == nil {
+			if raw, rerr := os.ReadFile(lod2Path); rerr == nil {
+				if insp, verr := ValidateGLBAsset(raw, false); verr == nil &&
+					insp.TriangleCount > 0 &&
+					(result.Lod1Triangles == 0 || insp.TriangleCount < result.Lod1Triangles) &&
+					insp.TriangleCount < effectiveSourceTriangles {
+					result.Lod2Bytes = raw
+					result.Lod2Triangles = insp.TriangleCount
+					result.Decimated = true
+				}
 			}
 		}
 	}
 
-	// 3. LOD2（~18% 面数，锁边界 + 几何误差上限 3.5%）。
-	lod2Path := filepath.Join(workDir, "lod2.glb")
-	if err := runToolCommand(
-		gltfpackBin,
-		"-i", inputPath,
-		"-o", lod2Path,
-		"-si", lod2SimplifyRatio,
-		"-se", lod2SimplifyErrorCap,
-		"-slb", "-cc", "-kn", "-ke",
-	); err == nil {
-		if raw, rerr := os.ReadFile(lod2Path); rerr == nil {
-			if insp, verr := ValidateGLBAsset(raw, false); verr == nil &&
-				insp.TriangleCount > 0 &&
-				(result.Lod1Triangles == 0 || insp.TriangleCount < result.Lod1Triangles) &&
-				insp.TriangleCount < effectiveSourceTriangles {
-				result.Lod2Bytes = raw
-				result.Lod2Triangles = insp.TriangleCount
-				result.Decimated = true
+	// 3. 统一视觉碰撞网格：以 -noq 输出未量化标准缓冲并锁边界减面，确保用户/AI 上传建筑具备真实视觉形状碰撞。
+	collisionPath := filepath.Join(workDir, "collision.glb")
+	collisionArgs := []string{"-i", inputPath, "-o", collisionPath, "-noq"}
+	if effectiveSourceTriangles > collisionTargetTriangles {
+		ratio := float64(collisionTargetTriangles) / float64(effectiveSourceTriangles)
+		if ratio < 0.05 {
+			ratio = 0.05
+		}
+		collisionArgs = append(
+			collisionArgs,
+			"-si", strconv.FormatFloat(ratio, 'f', 3, 64),
+			"-se", collisionSimplifyErrorCap,
+			"-slb",
+		)
+	}
+	if err := runToolCommand(gltfpackBin, collisionArgs...); err == nil {
+		if colRaw, rerr := os.ReadFile(collisionPath); rerr == nil {
+			if mesh, merr := ExtractGLBCollisionMesh(colRaw, defaultMaxCollisionMeshTriangles); merr == nil {
+				result.CollisionMesh = mesh
 			}
 		}
 	}

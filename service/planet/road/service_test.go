@@ -23,6 +23,14 @@ func TestValidateState(t *testing.T) {
 		"edges":[{"id":"e1","fromNodeId":"n1","toNodeId":"n2","styleId":"asphalt","surfaceMode":"bridge","shoulderWidth":0.4,"maxGrade":0.12,"elevationOffset":0.75,"direction":"both","speedLimit":12,"routeModes":["ground","air"],"fence":{"modelId":"highway-guardrail","materialId":"steel"}}]
 	}`)
 
+	t.Run("preserves road center line", func(t *testing.T) {
+		marked := strings.Replace(string(valid), `"direction":"both"`, `"direction":"both","centerLine":true`, 1)
+		state, err := validateState(json.RawMessage(marked))
+		if err != nil || !strings.Contains(string(state), `"centerLine":true`) {
+			t.Fatalf("expected center line, got %q, %v", state, err)
+		}
+	})
+
 	t.Run("compacts a valid graph", func(t *testing.T) {
 		state, err := validateState(valid)
 		if err != nil {
@@ -115,14 +123,14 @@ func TestValidateState(t *testing.T) {
 	})
 
 	tests := map[string]string{
-		"unknown field":     `{"nodes":[],"edges":[],"mesh":[]}`,
-		"removed style":     strings.Replace(string(valid), `"styleId":"asphalt"`, `"styleId":"stone"`, 1),
-		"missing node":      `{"nodes":[],"edges":[{"id":"e","fromNodeId":"a","toNodeId":"b","styleId":"asphalt","surfaceMode":"auto","shoulderWidth":0,"maxGrade":0.1,"direction":"both","speedLimit":1,"routeModes":["ground"]}]}`,
-		"self loop":         `{"nodes":[{"id":"a","anchor":{"kind":"frame","frameId":"planet","localPoint":[0,0,0]},"tangentMode":"auto","width":1}],"edges":[{"id":"e","fromNodeId":"a","toNodeId":"a","styleId":"asphalt","surfaceMode":"auto","shoulderWidth":0,"maxGrade":0.1,"direction":"both","speedLimit":1,"routeModes":["ground"]}]}`,
-		"invalid anchor":    `{"nodes":[{"id":"a","anchor":{"kind":"surface","surfaceId":"desk","surfacePoint":[0,0]},"tangentMode":"auto","width":1}],"edges":[]}`,
-		"mixed anchor":      `{"nodes":[{"id":"a","anchor":{"kind":"surface","surfaceId":"desk","surfacePoint":[0,0,0],"side":"outside"},"tangentMode":"auto","width":1}],"edges":[]}`,
-		"control id":        `{"nodes":[{"id":"a\u0000b","anchor":{"kind":"frame","frameId":"planet","localPoint":[0,0,0]},"tangentMode":"auto","width":1}],"edges":[]}`,
-		"duplicate mode":    `{"nodes":[{"id":"a","anchor":{"kind":"frame","frameId":"planet","localPoint":[0,0,0]},"tangentMode":"auto","width":1},{"id":"b","anchor":{"kind":"frame","frameId":"planet","localPoint":[1,0,0]},"tangentMode":"auto","width":1}],"edges":[{"id":"e","fromNodeId":"a","toNodeId":"b","styleId":"asphalt","surfaceMode":"auto","shoulderWidth":0,"maxGrade":0.1,"direction":"both","speedLimit":1,"routeModes":["air","air"]}]}`,
+		"unknown field":        `{"nodes":[],"edges":[],"mesh":[]}`,
+		"removed style":        strings.Replace(string(valid), `"styleId":"asphalt"`, `"styleId":"stone"`, 1),
+		"missing node":         `{"nodes":[],"edges":[{"id":"e","fromNodeId":"a","toNodeId":"b","styleId":"asphalt","surfaceMode":"auto","shoulderWidth":0,"maxGrade":0.1,"direction":"both","speedLimit":1,"routeModes":["ground"]}]}`,
+		"self loop":            `{"nodes":[{"id":"a","anchor":{"kind":"frame","frameId":"planet","localPoint":[0,0,0]},"tangentMode":"auto","width":1}],"edges":[{"id":"e","fromNodeId":"a","toNodeId":"a","styleId":"asphalt","surfaceMode":"auto","shoulderWidth":0,"maxGrade":0.1,"direction":"both","speedLimit":1,"routeModes":["ground"]}]}`,
+		"invalid anchor":       `{"nodes":[{"id":"a","anchor":{"kind":"surface","surfaceId":"desk","surfacePoint":[0,0]},"tangentMode":"auto","width":1}],"edges":[]}`,
+		"mixed anchor":         `{"nodes":[{"id":"a","anchor":{"kind":"surface","surfaceId":"desk","surfacePoint":[0,0,0],"side":"outside"},"tangentMode":"auto","width":1}],"edges":[]}`,
+		"control id":           `{"nodes":[{"id":"a\u0000b","anchor":{"kind":"frame","frameId":"planet","localPoint":[0,0,0]},"tangentMode":"auto","width":1}],"edges":[]}`,
+		"duplicate mode":       `{"nodes":[{"id":"a","anchor":{"kind":"frame","frameId":"planet","localPoint":[0,0,0]},"tangentMode":"auto","width":1},{"id":"b","anchor":{"kind":"frame","frameId":"planet","localPoint":[1,0,0]},"tangentMode":"auto","width":1}],"edges":[{"id":"e","fromNodeId":"a","toNodeId":"b","styleId":"asphalt","surfaceMode":"auto","shoulderWidth":0,"maxGrade":0.1,"direction":"both","speedLimit":1,"routeModes":["air","air"]}]}`,
 		"invalid elevation":    strings.Replace(string(valid), `"elevationOffset":0.75`, `"elevationOffset":1001`, 1),
 		"invalid hub anchor":   `{"nodes":[{"id":"a","anchor":{"kind":"hub","hubId":"h1"},"tangentMode":"auto","width":1}],"edges":[]}`,
 		"invalid fence params": strings.Replace(string(valid), `"elevationOffset":0.75`, `"elevationOffset":0,"fenceStartParam":0.8,"fenceEndParam":0.2`, 1),

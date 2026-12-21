@@ -124,6 +124,40 @@ func TestValidateTerrainObjectBudgetsIsolation(t *testing.T) {
 	}
 }
 
+func TestWholeBuildingAssemblyAndPrefabBudget(t *testing.T) {
+	state := terrainState{Platforms: []terrainPlatform{makeBudgetTestPlatform("platform")}}
+	group := terrainAssembly{Id: "clock", Kind: "assembly", Name: "钟楼及台基"}
+	prefab := terrainPrefab{Id: "clock-copy", Kind: "prefab", Name: group.Name}
+	for i := 0; i <= maxAssemblyMembers; i++ {
+		obj := makeBudgetTestObject(fmt.Sprintf("part-%d", i), "platform", "", false)
+		state.Objects = append(state.Objects, obj)
+		group.MemberIds = append(group.MemberIds, obj.Id)
+		prefab.Parts = append(prefab.Parts, terrainPrefabPart{PresetId: obj.PresetId, Transform: obj.Transform})
+	}
+	group.Transform = state.Objects[0].Transform
+	check := func(members, parts int, reason string) {
+		t.Helper()
+		state.Assemblies = []terrainAssembly{group}
+		state.Assemblies[0].MemberIds = group.MemberIds[:members]
+		state.Prefabs = []terrainPrefab{prefab}
+		state.Prefabs[0].Parts = prefab.Parts[:parts]
+		raw, err := json.Marshal(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = validateState(raw)
+		if reason == "" && err != nil {
+			t.Fatalf("完整建筑及其预制体应可保存，实际错误 %v", err)
+		}
+		if reason != "" && (err == nil || !strings.Contains(err.Error(), reason)) {
+			t.Fatalf("应拒绝超限的%s，实际错误 %v", reason, err)
+		}
+	}
+	check(maxAssemblyMembers, maxPrefabParts, "")
+	check(maxAssemblyMembers+1, maxPrefabParts, "组合体成员数量")
+	check(maxAssemblyMembers, maxPrefabParts+1, "预制体部件数量")
+}
+
 func TestValidateStateSupportsTopLevelObjectRoomIDAndRejectsInvalid(t *testing.T) {
 	validState := terrainState{
 		Platforms: []terrainPlatform{makeBudgetTestPlatform("p1")},

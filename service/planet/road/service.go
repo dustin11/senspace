@@ -152,6 +152,7 @@ type roadEdge struct {
 	MaxGrade        float64        `json:"maxGrade"`
 	ElevationOffset float64        `json:"elevationOffset"`
 	Direction       string         `json:"direction"`
+	CenterLine      bool           `json:"centerLine,omitempty"`
 	SpeedLimit      float64        `json:"speedLimit"`
 	RouteModes      []string       `json:"routeModes"`
 	Fence           *roadFence     `json:"fence,omitempty"`

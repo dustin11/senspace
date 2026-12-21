@@ -74,12 +74,21 @@ var allowedGLTFExtensions = map[string]struct{}{
 	"EXT_mesh_gpu_instancing":              {},
 }
 
-// AssetCollisionDescriptor 为动态模型生成的简化碰撞包围盒描述（支持标记可承重顶面以承载道路与建筑）。
+// AssetCollisionMesh 为动态 GLB 模型提取的低面数视觉碰撞网格（与视觉模型共享同一局部坐标与原点）。
+type AssetCollisionMesh struct {
+	Positions   []float64 `json:"positions"`
+	Indices     []int     `json:"indices"`
+	Landable    bool      `json:"landable,omitempty"`
+	HollowShell *bool     `json:"hollowShell,omitempty"`
+}
+
+// AssetCollisionDescriptor 为动态模型生成的简化碰撞描述（支持包围盒或低面数视觉碰撞网格）。
 type AssetCollisionDescriptor struct {
-	Kind           string     `json:"kind"`
-	Center         [3]float64 `json:"center"`
-	Size           [3]float64 `json:"size"`
-	SupportSurface bool       `json:"supportSurface,omitempty"`
+	Kind           string              `json:"kind"`
+	Center         [3]float64          `json:"center"`
+	Size           [3]float64          `json:"size"`
+	SupportSurface bool                `json:"supportSurface,omitempty"`
+	Mesh           *AssetCollisionMesh `json:"mesh,omitempty"`
 }
 
 // GLBAssetInspection 保存纯 Go 解析 GLB 后的安全与几何预算检查结果。
@@ -366,6 +375,17 @@ func ValidateGLBAsset(raw []byte, supportSurface bool) (*GLBAssetInspection, err
 			roundMetric(math.Max(dx, 0.05)),
 			roundMetric(math.Max(dy, 0.05)),
 			roundMetric(math.Max(dz, 0.05)),
+		}
+	}
+
+	// 若原始 GLB 已足够轻量（≤600 面）且为未压缩标准缓冲，上传阶段即同步提取真实视觉碰撞网格；
+	// 复杂或压缩 GLB 则由异步 gltfpack 优化管线生成锁边界低面数碰撞网格并回写。
+	if totalTriangles > 0 && totalTriangles <= 600 {
+		if mesh, err := ExtractGLBCollisionMesh(raw, 600); err == nil && mesh != nil {
+			mesh.Landable = supportSurface
+			mesh.HollowShell = boolPtr(!supportSurface)
+			collision.Kind = "mesh"
+			collision.Mesh = mesh
 		}
 	}
 

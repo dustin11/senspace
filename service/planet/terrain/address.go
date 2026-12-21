@@ -355,8 +355,21 @@ func extractTerrainSpatialAddresses(rawState json.RawMessage) ([]address_service
 		if len(platform.Transform.Scale) == 3 {
 			copy(scale[:], platform.Transform.Scale)
 		}
-		minP := [3]float64{pos[0] - math.Abs(scale[0])*0.5, pos[1] - 4, pos[2] - math.Abs(scale[2])*0.5}
-		maxP := [3]float64{pos[0] + math.Abs(scale[0])*0.5, pos[1] + 24, pos[2] + math.Abs(scale[2])*0.5}
+		// 动态覆盖平台上的山体高度与湖盆深度，兼容 1:1 真实米制大高差大陆。
+		minY := pos[1] - 8
+		maxY := pos[1] + 48
+		for _, m := range platform.Mountains {
+			if top := pos[1] + m.Height + 6; top > maxY {
+				maxY = top
+			}
+		}
+		for _, l := range platform.HeightField.Lakes {
+			if bottom := pos[1] - l.Depth - 2; bottom < minY {
+				minY = bottom
+			}
+		}
+		minP := [3]float64{pos[0] - math.Abs(scale[0])*0.5, minY, pos[2] - math.Abs(scale[2])*0.5}
+		maxP := [3]float64{pos[0] + math.Abs(scale[0])*0.5, maxY, pos[2] + math.Abs(scale[2])*0.5}
 		name := strings.TrimSpace(platform.ContinentName)
 		if name == "" {
 			name = platform.ContinentCode

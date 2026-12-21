@@ -55,9 +55,9 @@ const (
 	// 单个星球允许的预制体记录上限。
 	maxPrefabs = 256
 	// 单个组合体允许引用的物件上限。
-	maxAssemblyMembers = 512
-	// 单个预制体允许保存的部件上限。
-	maxPrefabParts = 512
+	maxAssemblyMembers = 640
+	// 完整组合可原样保存为预制体。
+	maxPrefabParts = maxAssemblyMembers
 	// 单星球紧凑植被批次和实例预算。
 	maxVegetationPatches           = 2048
 	maxVegetationInstancesPerPatch = 4096
@@ -1584,10 +1584,15 @@ func validateFence(fence *terrainFence) error {
 	return nil
 }
 
+// 允许持久化的高度场采样格距（0.5m 精细地块、1m 大陆及保留原始采样点的 1.1m 大陆）。
+func isAllowedTerrainHeightCellSize(cellSize float64) bool {
+	return cellSize == 0.5 || cellSize == 1.0 || cellSize == 1.1
+}
+
 // 校验固定高度场参数、块唯一性与压缩流完整性。
 func validateTerrainHeightField(field terrainHeightField) error {
 	if field.Version != 2 ||
-		field.CellSize != 0.5 ||
+		!isAllowedTerrainHeightCellSize(field.CellSize) ||
 		field.SamplesPerChunk != 64 ||
 		field.HeightUnit != 0.005 ||
 		field.ZeroCode != 32768 ||

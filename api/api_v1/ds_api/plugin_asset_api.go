@@ -244,7 +244,7 @@ func PluginAssetSaveStateDev(ctx *contextx.AppContext) {
 			State:            req.State,
 		})
 	}
-	e.PanicServerErr(err)
+	bizerr.PanicHTTP(err)
 	app.Response(ctx.Gin, e.SuccessData(snapshot))
 }
 

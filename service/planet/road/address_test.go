@@ -12,8 +12,8 @@ func TestValidateAndExtractRoadCorridors(t *testing.T) {
 	source := `{
 		"addressCounters": {"nextRoadSeq": 2},
 		"nodes": [
-			{"id": "n1", "anchor": {"kind": "surface", "surfaceId": "face-PlanetTerrain:10001", "regionId": "plat-1", "surfacePoint": [0, 0, 0], "normalOffset": 0}, "tangentMode": "auto", "width": 3},
-			{"id": "n2", "anchor": {"kind": "surface", "surfaceId": "face-PlanetTerrain:10001", "regionId": "plat-1", "surfacePoint": [20, 0, 0], "normalOffset": 0}, "tangentMode": "auto", "width": 3}
+			{"id": "n1", "anchor": {"kind": "surface", "surfaceId": "face-PlanetTerrain:1001", "regionId": "plat-1", "surfacePoint": [0, 0, 0], "normalOffset": 0}, "tangentMode": "auto", "width": 3},
+			{"id": "n2", "anchor": {"kind": "surface", "surfaceId": "face-PlanetTerrain:1001", "regionId": "plat-1", "surfacePoint": [20, 0, 0], "normalOffset": 0}, "tangentMode": "auto", "width": 3}
 		],
 		"edges": [{
 			"id": "e1",
@@ -42,7 +42,7 @@ func TestValidateAndExtractRoadCorridors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("validate road corridors: %v", err)
 	}
-	entries, err := extractRoadSpatialAddresses(normalized)
+	entries, err := ExtractSpatialAddresses(normalized)
 	if err != nil {
 		t.Fatalf("extract road spatial addresses: %v", err)
 	}

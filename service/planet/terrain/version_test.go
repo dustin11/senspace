@@ -15,7 +15,7 @@ func TestPreviousSchemaRoundTrip(t *testing.T) {
 	const wall = `"presetId":"shape-box","transform":` + transform + `,"roadHub":` + hub + `,"shape":{"version":1,"interiorFace":"-x","parameters":{"width":1,"height":2,"depth":0.1,"bevel":0,"smooth":1},"style":{"color":"#ffffff","roughness":0.5,"metalness":0,"opacity":1,"emissive":"#000000"}}`
 	const source = `{
 		"addressCounters":{"nextContinentSeq":2,"nextBuildingSeq":3},
-		"platforms":[{"id":"p","kind":"platform","theme":{"id":"fairytale","groundPigment":{"pigmentTexture":"pigment"},"waterwaysDataKey":"river"},"materialId":"grass","transform":` + transform + `,"heightField":{"version":2,"enabled":false,"baseHeight":0.006,"cellSize":0.5,"samplesPerChunk":64,"heightUnit":0.005,"zeroCode":32768,"chunks":[]}}],
+		"platforms":[{"id":"p","kind":"platform","theme":{"id":"1","groundPigment":{"pigmentTexture":"pigment"},"waterwaysDataKey":"river"},"materialId":"grass","transform":` + transform + `,"heightField":{"version":2,"enabled":false,"baseHeight":0.006,"cellSize":0.5,"samplesPerChunk":64,"heightUnit":0.005,"zeroCode":32768,"chunks":[]}}],
 		"objects":[{"id":"wall","kind":"object",` + wall + `},{"id":"floor","kind":"object","presetId":"box","transform":` + transform + `},{"id":"deleted","kind":"object",` + wall + `}],
 		"assemblies":[{"id":"a","name":"花舍","kind":"assembly","memberIds":["wall","floor"],"transform":` + transform + `,"roadHubs":[` + hub + `],"building":{"code":"B002","platformId":"p","signAnchor":{"localPosition":[1,2,3]}}}],
 		"prefabs":[{"id":"house","kind":"prefab","name":"小屋","parts":[{` + wall + `}]}]
@@ -34,7 +34,7 @@ func TestPreviousSchemaRoundTrip(t *testing.T) {
 	if canonical.Revision != 17 || canonical.SchemaVersion != 11 || canonical.ContentHash != "original" || !bytes.Equal(canonical.State, block) {
 		t.Fatal("格式升级改写了原始压缩数据、版本摘要或修订号")
 	}
-	canonical, err = terrainResponseWithObjects(canonical)
+	canonical, err = ResponseWithObjects(canonical)
 	if err != nil {
 		t.Fatal(err)
 	}

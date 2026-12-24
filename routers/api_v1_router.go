@@ -6,6 +6,7 @@ import (
 	"senspace/api/api_v1/dev_api"
 	"senspace/api/api_v1/ds_api"
 	"senspace/api/api_v1/factory_api"
+	planet_api "senspace/api/api_v1/planet"
 	address_api "senspace/api/api_v1/planet/address"
 	road_api "senspace/api/api_v1/planet/road"
 	terrain_api "senspace/api/api_v1/planet/terrain"
@@ -25,6 +26,7 @@ func SetupApiV1Router(router *gin.Engine) {
 	authRouter := router.Group("/api/v1/auth")
 	{
 		authRouter.GET("/nonce/:addr", auth_api.GetNonce)
+		authRouter.GET("/session", middleware.OptionalAuth(), auth_api.Session)
 		authRouter.POST("/verify", auth_api.Verify)
 		authRouter.POST("/refresh", auth_api.Refresh)
 		authRouter.POST("/logout", auth_api.Logout)
@@ -94,6 +96,8 @@ func SetupApiV1Router(router *gin.Engine) {
 		middleware.RateLimit(120, 40, middleware.RateLimitByIP),
 	)
 	{
+		planetTerrainPublicRouter.GET("/:planetId/meta", planet_api.GetMeta)
+		planetTerrainPublicRouter.GET("/:planetId/continents", middleware.OptionalAuth(), terrain_api.ListPlanetContinents)
 		planetTerrainPublicRouter.GET("/:planetId/terrain", terrain_api.GetPublished)
 		planetTerrainPublicRouter.GET("/:planetId/roads", road_api.GetPublished)
 		planetTerrainPublicRouter.GET("/:planetId/addresses", address_api.ListPublished)
@@ -117,6 +121,7 @@ func SetupApiV1Router(router *gin.Engine) {
 		terrainAssetPublicRouter.GET("/catalog", terrain_api.GetAssetCatalog)
 		terrainAssetPublicRouter.GET("/:id", terrain_api.GetAsset)
 		terrainAssetPublicRouter.GET("/:id/file", terrain_api.GetAssetFile)
+		terrainAssetPublicRouter.HEAD("/:id/file", terrain_api.GetAssetFile)
 	}
 	terrainContinentPublicRouter := router.Group(
 		"/api/v1/terrain-continents",
@@ -127,6 +132,7 @@ func SetupApiV1Router(router *gin.Engine) {
 		terrainContinentPublicRouter.GET("/official", terrain_api.ListOfficialContinents)
 		terrainContinentPublicRouter.GET("/:id/manifest", terrain_api.GetContinentManifest)
 		terrainContinentPublicRouter.GET("/:id/files/*filepath", terrain_api.GetContinentFile)
+		terrainContinentPublicRouter.HEAD("/:id/files/*filepath", terrain_api.GetContinentFile)
 	}
 
 	// 需要认证的 API 路由
@@ -274,6 +280,14 @@ func SetupApiV1Router(router *gin.Engine) {
 		terrainTemplateRouter.GET("/:id/package", context.WithAppContext(terrain_api.GetTemplatePackage))
 		terrainTemplateRouter.POST("", context.WithAppContext(terrain_api.SaveTemplate))
 		terrainTemplateRouter.DELETE("/:id", context.WithAppContext(terrain_api.DeleteTemplate))
+	}
+	terrainContinentRouter := apiRouter.Group("/terrain-continents", middleware.RateLimit(30, 10, middleware.RateLimitByUserOrIP))
+	{
+		terrainContinentRouter.POST("", context.WithAppContext(terrain_api.CreateContinent))
+		terrainContinentRouter.GET("/mine", context.WithAppContext(terrain_api.ListMyContinents))
+		terrainContinentRouter.GET("/:id/references", context.WithAppContext(terrain_api.GetContinentReferences))
+		terrainContinentRouter.PATCH("/:id", context.WithAppContext(terrain_api.UpdateContinentMeta))
+		terrainContinentRouter.DELETE("/:id", context.WithAppContext(terrain_api.DeleteContinent))
 	}
 	terrainAssetRouter := apiRouter.Group(
 		"/terrain-assets",

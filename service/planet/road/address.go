@@ -169,8 +169,8 @@ func nodeAnchorPoint(anchor roadAnchor) ([3]float64, string, bool) {
 	return [3]float64{}, "", false
 }
 
-// extractRoadSpatialAddresses 从已校验的道路状态提取逻辑道路空间地址投影。
-func extractRoadSpatialAddresses(rawState json.RawMessage) ([]address_service.SyncEntry, error) {
+// ExtractSpatialAddresses 从已校验的道路状态提取逻辑道路空间地址投影。
+func ExtractSpatialAddresses(rawState json.RawMessage) ([]address_service.SyncEntry, error) {
 	var state roadState
 	if err := json.Unmarshal(rawState, &state); err != nil {
 		return nil, err

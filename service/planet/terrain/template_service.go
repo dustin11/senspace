@@ -123,21 +123,21 @@ type TemplatePackageAccess struct {
 }
 
 type templatePackageEnvelope struct {
-	SchemaVersion            int             `json:"schemaVersion"`
-	Id                       string          `json:"id"`
-	Name                     string          `json:"name"`
-	ActionLabel              string          `json:"actionLabel,omitempty"`
-	FocusLabel               string          `json:"focusLabel,omitempty"`
+	SchemaVersion            int                           `json:"schemaVersion"`
+	Id                       string                        `json:"id"`
+	Name                     string                        `json:"name"`
+	ActionLabel              string                        `json:"actionLabel,omitempty"`
+	FocusLabel               string                        `json:"focusLabel,omitempty"`
 	ThumbnailUrl             string                        `json:"thumbnailUrl,omitempty"`
 	RequiredAssetPacks       []string                      `json:"requiredAssetPacks,omitempty"`
 	DefaultCamera            *terrainPlatformDefaultCamera `json:"defaultCamera,omitempty"`
 	Extent                   []float64                     `json:"extent"`
-	Platform                 json.RawMessage `json:"platform"`
-	Objects                  json.RawMessage `json:"objects"`
-	Assemblies               json.RawMessage `json:"assemblies"`
-	VegetationPatches        json.RawMessage `json:"vegetationPatches"`
-	VegetationCoverageLayers json.RawMessage `json:"vegetationCoverageLayers,omitempty"`
-	Roads                    json.RawMessage `json:"roads,omitempty"`
+	Platform                 json.RawMessage               `json:"platform"`
+	Objects                  json.RawMessage               `json:"objects"`
+	Assemblies               json.RawMessage               `json:"assemblies"`
+	VegetationPatches        json.RawMessage               `json:"vegetationPatches"`
+	VegetationCoverageLayers json.RawMessage               `json:"vegetationCoverageLayers,omitempty"`
+	Roads                    json.RawMessage               `json:"roads,omitempty"`
 }
 
 // ValidatedTemplatePackage 包含经完整地形与道路规则校验后的规范模板包与派生索引字段。
@@ -356,7 +356,7 @@ func ValidateTemplatePackage(expectedId string, raw json.RawMessage) (*Validated
 			Id string `json:"id"`
 		}
 		if json.Unmarshal(themeRaw, &themeStub) == nil {
-			themeId = NormalizeContinentID(themeStub.Id)
+			themeId = themeStub.Id
 		}
 	}
 
@@ -648,14 +648,27 @@ func SaveTemplate(
 
 	dir := templateSnapshotDir(id)
 	referencedAssetIDs := ExtractReferencedAssetIDsFromTerrainJSON(validated.NormalizedJSON)
-	if err := ValidateReferencedAssetsWritableByUser(referencedAssetIDs, user.Id, true); err != nil {
-		return nil, err
+	var continentID uint64
+	if IsValidContinentID(validated.ThemeId) {
+		continentID, err = ParseContinentID(validated.ThemeId)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var saved terrain_domain.Template
 	var writtenFileName string
 	var orphanAssetIDs []string
 
+	requirePublic := status == TemplateStatusPublished
 	err = domain.Db.Transaction(func(tx *gorm.DB) error {
+		if err := validateAssetReferences(tx, referencedAssetIDs, user.Id, true, id, requirePublic); err != nil {
+			return err
+		}
+		if continentID != 0 {
+			if err := checkContinentReference(tx, continentID, user.Id, true, id, requirePublic); err != nil {
+				return err
+			}
+		}
 		var existing terrain_domain.Template
 		findErr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			First(&existing, "id = ?", id).Error
@@ -693,6 +706,7 @@ func SaveTemplate(
 				ExtentJson:        string(extentBytes),
 				DefaultMaterialId: validated.DefaultMaterialId,
 				ThemeId:           validated.ThemeId,
+				ContinentId:       continentID,
 				ActionLabel:       actionLabel,
 				FocusLabel:        focusLabel,
 				License:           license,
@@ -737,6 +751,7 @@ func SaveTemplate(
 		existing.ExtentJson = string(extentBytes)
 		existing.DefaultMaterialId = validated.DefaultMaterialId
 		existing.ThemeId = validated.ThemeId
+		existing.ContinentId = continentID
 		existing.ActionLabel = actionLabel
 		existing.FocusLabel = focusLabel
 		existing.License = license
@@ -766,6 +781,7 @@ func SaveTemplate(
 	}
 
 	// 事务提交成功后即时清理旧版本预压缩包，并对引用归零的非官方大陆私有资产入队延迟 GC。
+	InvalidateContinentReferenceCache(0)
 	snapshot.PruneOldFiles(dir, "v1-", saved.PackageFile, snapshot.DefaultPruneGrace, snapshot.DefaultMaxKeep)
 	EnqueueDelayedAssetGC(orphanAssetIDs, DefaultContinentAssetGCGrace)
 
@@ -812,6 +828,7 @@ func DeleteTemplate(id string, user *security.JwtUser) error {
 	if err != nil {
 		return err
 	}
+	InvalidateContinentReferenceCache(0)
 	_ = os.RemoveAll(templateSnapshotDir(id))
 	EnqueueDelayedAssetGC(orphanAssetIDs, DefaultContinentAssetGCGrace)
 	return nil

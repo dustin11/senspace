@@ -54,7 +54,7 @@ func temporaryReconcileCode(id uint64) string {
 	return fmt.Sprintf("__reconcile_tmp_%d", id)
 }
 
-// FormatFullAddress 按 5 级空间层级拼装完整可读地址（P10001/C01/R001/B001/101）。
+// FormatFullAddress 按 5 级空间层级拼装完整可读地址（P1001/C01/R001/B001/101）。
 func FormatFullAddress(
 	planetId int,
 	kind address_domain.SpatialAddressEntityKind,

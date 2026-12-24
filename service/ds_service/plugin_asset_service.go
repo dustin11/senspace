@@ -23,6 +23,7 @@ import (
 	"senspace/domain/dev"
 	"senspace/domain/ds"
 	"senspace/domain/factory"
+	"senspace/domain/planet/planet"
 	"senspace/pkg/app/security"
 	"senspace/pkg/bizerr"
 	"senspace/pkg/setting"
@@ -407,6 +408,9 @@ func SaveStateInScope(user security.JwtUser, scope ds.PluginAssetScope, input St
 		}
 		applyScopeToPluginInstanceState(&state, scope)
 		if input.State != nil {
+			if err := validatePluginPlanets(tx, input.State); err != nil {
+				return err
+			}
 			state.StateJson = encodeJSONOrEmpty(input.State)
 		}
 		state.Revision += 1
@@ -427,6 +431,41 @@ func SaveStateInScope(user security.JwtUser, scope ds.PluginAssetScope, input St
 		return nil, err
 	}
 	return RebuildPluginAssetSnapshot(scope)
+}
+
+// 只验证标准挂载与水面使用的星球登记，插件私有数据保持原样。
+func validatePluginPlanets(tx *gorm.DB, state map[string]any) error {
+	surface, _ := state["s"].(string)
+	face, _ := state["face"].(map[string]any)
+	water, _ := face["wl"].(string)
+	ids := make(map[uint64]bool, 2)
+	for _, value := range []string{surface, water} {
+		kind, rest, ok := strings.Cut(value, ":")
+		if !ok || (kind != "face-PlanetTerrain" && kind != "face-PlanetRoad" && kind != "terrain-water") {
+			continue
+		}
+		raw, _, _ := strings.Cut(rest, ":")
+		id, err := strconv.ParseUint(raw, 10, 64)
+		if err != nil || strconv.FormatUint(id, 10) != raw || (!planet.IsOfficialID(id) && !planet.IsUserID(id)) {
+			return bizerr.Parameter("插件星球编号无效")
+		}
+		ids[id] = true
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	keys := make([]uint64, 0, len(ids))
+	for id := range ids {
+		keys = append(keys, id)
+	}
+	var count int64
+	if err := tx.Model(&planet.Planet{}).Where("id IN ? AND status = ?", keys, "active").Count(&count).Error; err != nil {
+		return err
+	}
+	if count != int64(len(ids)) {
+		return bizerr.Parameter("插件关联的星球不存在或已停用")
+	}
+	return nil
 }
 
 // SaveResourceState 保存资源状态并刷新静态快照。
@@ -646,8 +685,12 @@ func ArchiveDraftPluginAssetsToFactAssets(user security.JwtUser, releaseId int64
 				return err
 			}
 			applyScopeToPluginInstanceState(&state, plan.Scope)
+			draftStateObj := decodeJSONObject(draftState.StateJson)
+			if err := validatePluginPlanets(tx, draftStateObj); err != nil {
+				return err
+			}
 			state.ResourceStateJson = encodeJSONOrEmpty(statePayload)
-			state.StateJson = encodeJSONOrEmpty(decodeJSONObject(draftState.StateJson))
+			state.StateJson = encodeJSONOrEmpty(draftStateObj)
 			state.Revision += 1
 			state.UpdatedBy = user.Id
 			if state.Id == 0 {

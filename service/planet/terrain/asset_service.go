@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -102,7 +104,7 @@ type AssetListResponse struct {
 // SaveAssetRequest 描述已登录创作者上传或更新动态模型／贴图资产的请求参数。
 // 支持公用池（shared，默认）与大陆私有空间（continent + ownerContinentId）。
 type SaveAssetRequest struct {
-	// Id 可传纯 slug（如 desert-tent）、公用 ID（dyn-model:desert-tent）或大陆私有 ID（continent:desert-demo:model:oasis-arch）。
+	// Id 可传纯 slug（如 desert-tent）、公用 ID（dyn-model:desert-tent）或大陆私有 ID（continent:1001:model:oasis-arch）。
 	Id               string
 	Scope            string
 	OwnerContinentId string
@@ -123,13 +125,14 @@ type SaveAssetRequest struct {
 
 // AssetFileAccess 描述校验通过后的资产文件分发凭据（内部路径绝不外泄）。
 type AssetFileAccess struct {
-	AssetId      string
-	ContentHash  string
-	MimeType     string
-	ETag         string
-	CacheControl string
-	RelURLPath   string
-	FullPath     string
+	AssetId        string
+	ContentHash    string
+	MimeType       string
+	ETag           string
+	CacheControl   string
+	InternalPrefix string // 物理根对应的 Nginx internal 前缀
+	RelURLPath     string
+	FullPath       string
 }
 
 // NormalizeDynamicAssetID 将输入 ID 规范化为带标准前缀的 dyn-model:<slug> / dyn-tex:<slug>，并返回纯 slug。
@@ -157,7 +160,7 @@ func NormalizeDynamicAssetID(rawID, kind string) (fullID, slug string, err error
 func NormalizeScopedAssetID(rawID, kind, rawScope, rawContinentID string) (fullID, slug, scope, continentID string, err error) {
 	trimmed := strings.TrimSpace(rawID)
 	scope = strings.ToLower(strings.TrimSpace(rawScope))
-	continentID = NormalizeContinentID(rawContinentID)
+	continentID = rawContinentID
 
 	if parsedCID, parsedType, parsedSlug, ok := ParseContinentAssetID(trimmed); ok {
 		if (kind == AssetKindModel && parsedType != "model" && parsedType != "pack") ||
@@ -173,7 +176,7 @@ func NormalizeScopedAssetID(rawID, kind, rawScope, rawContinentID string) (fullI
 
 	if scope == AssetScopeContinent || continentID != "" {
 		if !IsValidContinentID(continentID) {
-			return "", "", "", "", bizerr.Parameter("大陆标识无效（须以小写字母开头，仅支持小写字母、数字和 -，最多 48 位）")
+			return "", "", "", "", bizerr.Parameter("大陆编号须为有效的纯数字编号")
 		}
 		switch kind {
 		case AssetKindModel:
@@ -214,8 +217,16 @@ func assetStorageDir(kind, slug string) string {
 	return filepath.Join(ds.TerrainAssetsRoot(), kind, slug)
 }
 
-func continentStorageRootDir(continentID string) string {
-	return filepath.Join(ds.TerrainAssetsRoot(), "continents", NormalizeContinentID(continentID))
+// 物理根只由原始归属决定，晋升为共享资产后也不迁移文件。
+func resolveAssetStorageRoot(ownerContinentID uint64) (string, string) {
+	if ownerContinentID != 0 {
+		return ds.TerrainContinentsRoot(), "/_internal/terrain-continents/"
+	}
+	return ds.TerrainAssetsRoot(), "/_internal/terrain-assets/"
+}
+
+func continentStorageRootDir(id uint64) string {
+	return filepath.Join(ds.TerrainContinentsRoot(), strconv.FormatUint(id, 10))
 }
 
 func continentAssetSubDir(kind string) string {
@@ -243,12 +254,9 @@ func assetSlugFromRow(row terrain_domain.Asset) string {
 }
 
 func assetStoragePathsForRow(row terrain_domain.Asset) (absDir, relDir string) {
-	if row.Scope == AssetScopeContinent && row.OwnerContinentId != "" {
-		cid := NormalizeContinentID(row.OwnerContinentId)
+	if row.OwnerContinentId != 0 {
 		sub := continentAssetSubDir(row.Kind)
-		relDir = fmt.Sprintf("continents/%s/%s", cid, sub)
-		absDir = filepath.Join(ds.TerrainAssetsRoot(), "continents", cid, sub)
-		return absDir, relDir
+		return filepath.Join(continentStorageRootDir(row.OwnerContinentId), sub), fmt.Sprintf("%d/%s", row.OwnerContinentId, sub)
 	}
 	slug := assetSlugFromRow(row)
 	relDir = fmt.Sprintf("%s/%s", row.Kind, slug)
@@ -316,7 +324,7 @@ func mapAssetResponse(row terrain_domain.Asset) AssetResponse {
 	res := AssetResponse{
 		Id:               row.Id,
 		Scope:            scope,
-		OwnerContinentId: row.OwnerContinentId,
+		OwnerContinentId: optionalContinentID(row.OwnerContinentId),
 		Visibility:       visibility,
 		Origin:           origin,
 		PackId:           row.PackId,
@@ -413,12 +421,15 @@ func ListAssets(query AssetListQuery) (*AssetListResponse, error) {
 		}
 		db = db.Where("scope = ?", scope)
 	}
-	ownerCID := NormalizeContinentID(query.OwnerContinentId)
+	ownerCID := query.OwnerContinentId
+	var ownerContinentID uint64
 	if ownerCID != "" {
-		if !IsValidContinentID(ownerCID) {
+		var perr error
+		ownerContinentID, perr = ParseContinentID(ownerCID)
+		if perr != nil {
 			return nil, bizerr.Parameter("大陆标识筛选无效")
 		}
-		db = db.Where("owner_continent_id = ?", ownerCID)
+		db = db.Where("owner_continent_id = ?", ownerContinentID)
 	}
 	if cat := strings.TrimSpace(query.Category); cat != "" {
 		db = db.Where("category = ?", cat)
@@ -447,13 +458,71 @@ func ListAssets(query AssetListQuery) (*AssetListResponse, error) {
 				PageSize: pageSize,
 			}, nil
 		}
-		db = db.Where("id IN ?", cleanIds)
-	} else if ownerCID == "" {
-		// 公开目录检索仅暴露公用可见资产，大陆私有资产绝不污染全局市场。
-		if query.CallerUserID != 0 {
-			db = db.Where("visibility = ? OR author_id = ?", AssetVisibilityPublic, query.CallerUserID)
+		var rows []terrain_domain.Asset
+		if err := db.Where("id IN ?", cleanIds).
+			Order("updated_at DESC, id ASC").
+			Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		// 按大陆去重校验读权限，避免 N+1 查询，并先过滤后分页确保总数和页内条数准确。
+		continentReadable := map[uint64]bool{}
+		filtered := make([]AssetResponse, 0, len(rows))
+		for _, row := range rows {
+			if row.Scope == AssetScopeContinent {
+				readable, seen := continentReadable[row.OwnerContinentId]
+				if !seen {
+					_, rerr := readableContinent(row.OwnerContinentId, query.CallerUserID)
+					readable = rerr == nil
+					continentReadable[row.OwnerContinentId] = readable
+				}
+				if !readable {
+					continue
+				}
+			} else if !IsAssetReadableByCaller(row, query.CallerUserID) {
+				continue
+			}
+			filtered = append(filtered, mapAssetResponse(row))
+		}
+		total := int64(len(filtered))
+		start := (page - 1) * pageSize
+		if start >= len(filtered) {
+			filtered = []AssetResponse{}
 		} else {
-			db = db.Where("visibility = ?", AssetVisibilityPublic)
+			end := start + pageSize
+			if end > len(filtered) {
+				end = len(filtered)
+			}
+			filtered = filtered[start:end]
+		}
+		return &AssetListResponse{
+			Version:  1,
+			Assets:   filtered,
+			Total:    total,
+			Page:     page,
+			PageSize: pageSize,
+		}, nil
+	}
+
+	if ownerContinentID != 0 {
+		// 指定大陆筛选时单次校验该大陆读权限，将权限过滤下推至 SQL，杜绝分页后过滤导致空页/总数失真及 N+1。
+		if _, rerr := readableContinent(ownerContinentID, query.CallerUserID); rerr != nil {
+			if query.CallerUserID != 0 {
+				db = db.Where("scope = ? AND (visibility = ? OR author_id = ?)", AssetScopeShared, AssetVisibilityPublic, query.CallerUserID)
+			} else {
+				db = db.Where("scope = ? AND visibility = ?", AssetScopeShared, AssetVisibilityPublic)
+			}
+		} else if query.CallerUserID != 0 {
+			db = db.Where("scope = ? OR visibility = ? OR author_id = ?", AssetScopeContinent, AssetVisibilityPublic, query.CallerUserID)
+		} else {
+			db = db.Where("scope = ? OR visibility = ?", AssetScopeContinent, AssetVisibilityPublic)
+		}
+	} else {
+		// 公开目录检索仅暴露公用可见资产，大陆私有资产绝不污染全局市场（作者本人仅查未删除大陆的自有资产）。
+		if query.CallerUserID != 0 {
+			db = db.Where("(scope = ? AND visibility = ?) OR (author_id = ? AND (scope = ? OR owner_continent_id IN (SELECT id FROM pla_terrain_continent WHERE status <> 'deleted')))",
+				AssetScopeShared, AssetVisibilityPublic, query.CallerUserID, AssetScopeShared)
+		} else {
+			db = db.Where("scope = ? AND visibility = ?", AssetScopeShared, AssetVisibilityPublic)
 		}
 	}
 
@@ -471,13 +540,7 @@ func ListAssets(query AssetListQuery) (*AssetListResponse, error) {
 
 	assets := make([]AssetResponse, 0, len(rows))
 	for _, row := range rows {
-		if !IsAssetReadableByCaller(row, query.CallerUserID) {
-			continue
-		}
 		assets = append(assets, mapAssetResponse(row))
-	}
-	if len(query.Ids) > 0 || ownerCID != "" {
-		total = int64(len(assets))
 	}
 	return &AssetListResponse{
 		Version:  1,
@@ -595,12 +658,13 @@ func resolveAssetFileAccessFromRow(row terrain_domain.Asset, requestedVersion, l
 	if relPath == "" || strings.Contains(relPath, "..") {
 		return nil, bizerr.NotFound("动态资产文件缺失")
 	}
-	fullPath := filepath.Join(ds.TerrainAssetsRoot(), filepath.FromSlash(relPath))
+	root, prefix := resolveAssetStorageRoot(row.OwnerContinentId)
+	fullPath := filepath.Join(root, filepath.FromSlash(relPath))
 	if !snapshot.Exists(fullPath) {
 		// 衍生变体磁盘文件异常时自动回退主文件，保证渲染永不中断。
 		if selectedPath != row.FilePath {
 			fallbackRel := strings.TrimLeft(filepath.ToSlash(row.FilePath), "/")
-			fallbackFull := filepath.Join(ds.TerrainAssetsRoot(), filepath.FromSlash(fallbackRel))
+			fallbackFull := filepath.Join(root, filepath.FromSlash(fallbackRel))
 			if fallbackRel != "" && !strings.Contains(fallbackRel, "..") && snapshot.Exists(fallbackFull) {
 				relPath = fallbackRel
 				fullPath = fallbackFull
@@ -618,14 +682,18 @@ func resolveAssetFileAccessFromRow(row terrain_domain.Asset, requestedVersion, l
 	if requestedVersion != "" && requestedVersion == row.ContentHash {
 		cacheControl = "public, max-age=31536000, immutable"
 	}
+	if row.Scope == AssetScopeContinent || row.Visibility == AssetVisibilityPrivate {
+		cacheControl = "private, no-store"
+	}
 	return &AssetFileAccess{
-		AssetId:      row.Id,
-		ContentHash:  row.ContentHash,
-		MimeType:     mimeType,
-		ETag:         etag,
-		CacheControl: cacheControl,
-		RelURLPath:   relPath,
-		FullPath:     fullPath,
+		InternalPrefix: prefix,
+		AssetId:        row.Id,
+		ContentHash:    row.ContentHash,
+		MimeType:       mimeType,
+		ETag:           etag,
+		CacheControl:   cacheControl,
+		RelURLPath:     relPath,
+		FullPath:       fullPath,
 	}, nil
 }
 
@@ -643,14 +711,22 @@ func SaveAsset(req SaveAssetRequest, user *security.JwtUser) (*AssetResponse, er
 		return nil, fmt.Errorf("terrain asset db not initialized")
 	}
 	kind := strings.TrimSpace(req.Kind)
-	fullID, slug, scope, ownerContinentID, err := NormalizeScopedAssetID(req.Id, kind, req.Scope, req.OwnerContinentId)
+	fullID, slug, scope, ownerID, err := NormalizeScopedAssetID(req.Id, kind, req.Scope, req.OwnerContinentId)
 	if err != nil {
 		return nil, err
 	}
-	if scope == AssetScopeContinent && IsOfficialContinent(ownerContinentID) {
-		return nil, bizerr.Forbidden("官方大陆资产受保护，不可通过普通上传接口覆写")
+	var ownerContinentID uint64
+	if scope == AssetScopeContinent {
+		ownerContinentID, err = ParseContinentID(ownerID)
+		if err != nil {
+			return nil, err
+		}
+		if IsOfficialContinent(ownerID) {
+			return nil, bizerr.Forbidden("官方大陆资产受保护")
+		}
 	}
-	visibility := strings.ToLower(strings.TrimSpace(req.Visibility))
+	explicitVisibility := strings.ToLower(strings.TrimSpace(req.Visibility))
+	visibility := explicitVisibility
 	if visibility == "" {
 		if scope == AssetScopeContinent {
 			visibility = AssetVisibilityPrivate
@@ -785,151 +861,229 @@ func SaveAsset(req SaveAssetRequest, user *security.JwtUser) (*AssetResponse, er
 		initialOptStatus = AssetOptimizeStatusSkipped
 	}
 
+	errAssetRevisionRetry := errors.New("terrain asset revision changed during pre-write")
 	var saved terrain_domain.Asset
-	err = domain.Db.Transaction(func(tx *gorm.DB) error {
-		var existing terrain_domain.Asset
-		findErr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("id = ?", fullID).
-			First(&existing).Error
-		if errors.Is(findErr, gorm.ErrRecordNotFound) {
-			revision := int64(1)
-			fileName := assetFileName(slug, revision, contentHash, format)
-			draftRow := terrain_domain.Asset{
-				Id:               fullID,
-				Scope:            scope,
-				OwnerContinentId: ownerContinentID,
-				Kind:             kind,
+	target := terrain_domain.Asset{Id: fullID, Kind: kind, OwnerContinentId: ownerContinentID}
+	dir, relDir := assetStoragePathsForRow(target)
+
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		// 1. 事务外先做轻量权限与预期修订预检，拦截越权请求后再将大文件落盘，避免持数据库行锁期间做大文件 I/O。
+		if ownerContinentID != 0 {
+			var preContinent terrain_domain.Continent
+			cerr := domain.Db.Select("id, author_id, origin, status").Where("id = ? AND status <> 'deleted'", ownerContinentID).Take(&preContinent).Error
+			if errors.Is(cerr, gorm.ErrRecordNotFound) {
+				return nil, bizerr.NotFound("大陆不存在")
 			}
-			dir, relDir := assetStoragePathsForRow(draftRow)
-			relPath := relDir + "/" + fileName
-			if _, werr := snapshot.WriteRawBinaryAtomic(dir, fileName, req.RawBytes); werr != nil {
-				return fmt.Errorf("write terrain asset file: %w", werr)
+			if cerr != nil {
+				return nil, cerr
 			}
-			normalRelPath := ""
-			if len(req.NormalRawBytes) > 0 && normalFormat != "" {
-				normalName := assetVariantFileName(slug, revision, contentHash, "normal."+normalFormat)
-				if _, nwerr := snapshot.WriteRawBinaryAtomic(dir, normalName, req.NormalRawBytes); nwerr != nil {
-					return fmt.Errorf("write terrain normal asset file: %w", nwerr)
-				}
-				normalRelPath = relDir + "/" + normalName
+			if preContinent.Origin == AssetOriginOfficial || preContinent.AuthorId != user.Id {
+				return nil, bizerr.Forbidden("仅大陆作者可修改")
 			}
-			saved = terrain_domain.Asset{
-				Id:               fullID,
-				Scope:            scope,
-				OwnerContinentId: ownerContinentID,
-				Visibility:       visibility,
-				Origin:           AssetOriginUser,
-				PackId:           packID,
-				Kind:             kind,
-				Name:             name,
-				Category:         category,
-				AuthorId:         user.Id,
-				Status:           AssetStatusReady,
-				OptimizeStatus:   initialOptStatus,
-				Format:           format,
-				MimeType:         mimeType,
-				ContentHash:      contentHash,
-				FilePath:         relPath,
-				NormalFilePath:   normalRelPath,
-				MetaJson:         metaJson,
-				FileBytes:        len(req.RawBytes),
-				Revision:         revision,
-				TriangleCount:    triangleCount,
-				VertexCount:      vertexCount,
-				TextureWidth:     texWidth,
-				TextureHeight:    texHeight,
-				BoundsJson:       boundsJson,
-				CollisionJson:    collisionJson,
-				Repeat:           repeat,
-				Roughness:        roughness,
-				BaseColorHex:     baseColorHex,
-				CreatInfo:        domain.CreatInfo{CreatedBy: user.Id, CreatedAt: now},
-				UpdateInfo:       domain.UpdateInfo{UpdatedBy: user.Id, UpdatedAt: now},
+			if preContinent.Status == "archived" {
+				return nil, bizerr.Forbidden("已归档大陆不可新增或修改资产")
 			}
-			return tx.Create(&saved).Error
 		}
-		if findErr != nil {
-			return findErr
+		expectedRev := int64(1)
+		var preExisting terrain_domain.Asset
+		preErr := domain.Db.Select("id, scope, visibility, origin, author_id, kind, revision").Where("id = ?", fullID).First(&preExisting).Error
+		if preErr == nil {
+			if preExisting.Origin == AssetOriginOfficial {
+				return nil, bizerr.Forbidden("官方大陆资产受保护，不可通过普通上传接口覆写")
+			}
+			if preExisting.AuthorId != user.Id {
+				return nil, bizerr.Forbidden("仅资产原作者可更新该动态资产")
+			}
+			if preExisting.Kind != kind {
+				return nil, bizerr.Parameter("不可修改已有资产的类型")
+			}
+			if preExisting.Scope == AssetScopeShared && explicitVisibility == AssetVisibilityPrivate {
+				return nil, bizerr.Conflict("已晋升为公用的资产不可设为私有")
+			}
+			expectedRev = preExisting.Revision + 1
+		} else if !errors.Is(preErr, gorm.ErrRecordNotFound) {
+			return nil, preErr
 		}
-		if existing.Origin == AssetOriginOfficial {
-			return bizerr.Forbidden("官方大陆资产受保护，不可通过普通上传接口覆写")
-		}
-		if existing.AuthorId != user.Id {
-			return bizerr.Forbidden("仅资产原作者可更新该动态资产")
-		}
-		if existing.Kind != kind {
-			return bizerr.Parameter("不可修改已有资产的类型")
-		}
-		revision := existing.Revision + 1
-		fileName := assetFileName(slug, revision, contentHash, format)
-		dir, relDir := assetStoragePathsForRow(existing)
+
+		// 2. 事务外原子落盘目标版本文件与可选法线文件。
+		var written assetWrites
+		fileName := assetFileName(slug, expectedRev, contentHash, format)
 		relPath := relDir + "/" + fileName
-		if _, werr := snapshot.WriteRawBinaryAtomic(dir, fileName, req.RawBytes); werr != nil {
-			return fmt.Errorf("write terrain asset file: %w", werr)
+		if werr := written.write(dir, fileName, req.RawBytes); werr != nil {
+			return nil, finishAssetWrite(target, written, fmt.Errorf("write terrain asset file: %w", werr))
 		}
-		keepFiles := map[string]struct{}{fileName: {}}
 		normalRelPath := ""
 		if len(req.NormalRawBytes) > 0 && normalFormat != "" {
-			normalName := assetVariantFileName(slug, revision, contentHash, "normal."+normalFormat)
-			if _, nwerr := snapshot.WriteRawBinaryAtomic(dir, normalName, req.NormalRawBytes); nwerr != nil {
-				return fmt.Errorf("write terrain normal asset file: %w", nwerr)
+			normalName := assetVariantFileName(slug, expectedRev, contentHash, "normal."+normalFormat)
+			if nwerr := written.write(dir, normalName, req.NormalRawBytes); nwerr != nil {
+				return nil, finishAssetWrite(target, written, fmt.Errorf("write terrain normal asset file: %w", nwerr))
 			}
 			normalRelPath = relDir + "/" + normalName
-			keepFiles[normalName] = struct{}{}
 		}
-		snapshot.PruneOldFilesKeepSet(dir, slug+"-r", "", keepFiles, snapshot.DefaultPruneGrace, snapshot.DefaultMaxKeep)
 
-		existing.Name = name
-		existing.Category = category
-		existing.Visibility = visibility
-		existing.PackId = packID
-		existing.Status = AssetStatusReady
-		existing.OptimizeStatus = initialOptStatus
-		existing.OptimizeError = ""
-		existing.Lod1FilePath = ""
-		existing.Lod2FilePath = ""
-		existing.Ktx2FilePath = ""
-		existing.NormalFilePath = normalRelPath
-		existing.MetaJson = metaJson
-		existing.Lod1Triangles = 0
-		existing.Lod2Triangles = 0
-		existing.Format = format
-		existing.MimeType = mimeType
-		existing.ContentHash = contentHash
-		existing.FilePath = relPath
-		existing.FileBytes = len(req.RawBytes)
-		existing.Revision = revision
-		existing.TriangleCount = triangleCount
-		existing.VertexCount = vertexCount
-		existing.TextureWidth = texWidth
-		existing.TextureHeight = texHeight
-		existing.BoundsJson = boundsJson
-		existing.CollisionJson = collisionJson
-		existing.Repeat = repeat
-		existing.Roughness = roughness
-		existing.BaseColorHex = baseColorHex
-		existing.UpdatedBy = user.Id
-		existing.UpdatedAt = now
-		if err := tx.Save(&existing).Error; err != nil {
-			return err
+		// 3. 在严格全局锁序（pla_planet -> pla_terrain_continent -> pla_terrain_asset）内校验配额并提交元数据。
+		txErr := domain.Db.Transaction(func(tx *gorm.DB) error {
+			if ownerContinentID != 0 {
+				if _, err := AssertContinentWriteAccess(tx, ownerContinentID, user.Id); err != nil {
+					return err
+				}
+			}
+			if ownerContinentID != 0 && kind == AssetKindModel {
+				// 模型与 Kit 共用 models 目录，同名时无法区分版本文件。
+				var count int64
+				if err := tx.Model(&terrain_domain.Asset{}).Where("id IN ? AND id <> ?", []string{BuildContinentAssetID(ownerID, "model", slug), BuildContinentAssetID(ownerID, "pack", slug)}, fullID).Count(&count).Error; err != nil {
+					return err
+				}
+				if count > 0 {
+					return bizerr.Conflict("同一大陆的模型和模型包不能使用相同名称")
+				}
+			}
+			var existing terrain_domain.Asset
+			findErr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where("id = ?", fullID).
+				First(&existing).Error
+			if errors.Is(findErr, gorm.ErrRecordNotFound) {
+				if expectedRev != 1 {
+					return errAssetRevisionRetry
+				}
+				saved = terrain_domain.Asset{
+					Id:               fullID,
+					Scope:            scope,
+					OwnerContinentId: ownerContinentID,
+					Visibility:       visibility,
+					Origin:           AssetOriginUser,
+					PackId:           packID,
+					Kind:             kind,
+					Name:             name,
+					Category:         category,
+					AuthorId:         user.Id,
+					Status:           AssetStatusReady,
+					OptimizeStatus:   initialOptStatus,
+					Format:           format,
+					MimeType:         mimeType,
+					ContentHash:      contentHash,
+					FilePath:         relPath,
+					NormalFilePath:   normalRelPath,
+					MetaJson:         metaJson,
+					FileBytes:        len(req.RawBytes),
+					Revision:         expectedRev,
+					TriangleCount:    triangleCount,
+					VertexCount:      vertexCount,
+					TextureWidth:     texWidth,
+					TextureHeight:    texHeight,
+					BoundsJson:       boundsJson,
+					CollisionJson:    collisionJson,
+					Repeat:           repeat,
+					Roughness:        roughness,
+					BaseColorHex:     baseColorHex,
+					CreatInfo:        domain.CreatInfo{CreatedBy: user.Id, CreatedAt: now},
+					UpdateInfo:       domain.UpdateInfo{UpdatedBy: user.Id, UpdatedAt: now},
+				}
+				if err := changeContinentUsage(tx, existing, saved); err != nil {
+					return err
+				}
+				return tx.Create(&saved).Error
+			}
+			if findErr != nil {
+				return findErr
+			}
+			if existing.Origin == AssetOriginOfficial {
+				return bizerr.Forbidden("官方大陆资产受保护，不可通过普通上传接口覆写")
+			}
+			if existing.AuthorId != user.Id {
+				return bizerr.Forbidden("仅资产原作者可更新该动态资产")
+			}
+			if existing.Kind != kind {
+				return bizerr.Parameter("不可修改已有资产的类型")
+			}
+			if existing.Revision+1 != expectedRev {
+				return errAssetRevisionRetry
+			}
+			effectiveVisibility := visibility
+			if existing.Scope == AssetScopeShared {
+				if explicitVisibility == AssetVisibilityPrivate {
+					return bizerr.Conflict("已晋升为公用的资产不可设为私有")
+				}
+				if explicitVisibility == "" {
+					// 已晋升公用的大陆资产再次更新时，未显式传 visibility 须维持原公用可见性，不得退回 private。
+					effectiveVisibility = existing.Visibility
+				}
+			}
+			before := existing
+			existing.Name = name
+			existing.Category = category
+			existing.Visibility = effectiveVisibility
+			existing.PackId = packID
+			existing.Status = AssetStatusReady
+			existing.OptimizeStatus = initialOptStatus
+			existing.OptimizeError = ""
+			existing.Lod1FilePath = ""
+			existing.Lod2FilePath = ""
+			existing.Ktx2FilePath = ""
+			existing.NormalFilePath = normalRelPath
+			existing.MetaJson = metaJson
+			existing.Lod1Triangles = 0
+			existing.Lod2Triangles = 0
+			existing.Format = format
+			existing.MimeType = mimeType
+			existing.ContentHash = contentHash
+			existing.FilePath = relPath
+			existing.FileBytes = len(req.RawBytes)
+			existing.Revision = expectedRev
+			existing.TriangleCount = triangleCount
+			existing.VertexCount = vertexCount
+			existing.TextureWidth = texWidth
+			existing.TextureHeight = texHeight
+			existing.BoundsJson = boundsJson
+			existing.CollisionJson = collisionJson
+			existing.Repeat = repeat
+			existing.Roughness = roughness
+			existing.BaseColorHex = baseColorHex
+			existing.UpdatedBy = user.Id
+			existing.UpdatedAt = now
+			if err := changeContinentUsage(tx, before, existing); err != nil {
+				return err
+			}
+			if err := tx.Save(&existing).Error; err != nil {
+				return err
+			}
+			saved = existing
+			return nil
+		})
+		if errors.Is(txErr, errAssetRevisionRetry) {
+			_ = reconcileAssetFiles(target, written)
+			lastErr = bizerr.Conflict("动态资产正在并发更新，请稍后重试")
+			continue
 		}
-		saved = existing
-		return nil
-	})
-	if err != nil {
-		return nil, err
+		if err = finishAssetWrite(target, written, txErr); err != nil {
+			return nil, err
+		}
+		lastErr = nil
+		break
 	}
-
-	InvalidateDynamicAssetCache(fullID)
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	if ownerContinentID != 0 {
+		InvalidateContinentReferenceCache(ownerContinentID)
+	}
 	// 模型与贴图入队后台异步减面（gltfpack LOD0/1/2）与 KTX2 转码任务，不阻塞当前上传响应。
 	if kind == AssetKindModel || kind == AssetKindTexture {
-		_ = enqueueTerrainAssetOptimizeTask(saved)
+		if err := enqueueTerrainAssetOptimizeTask(saved); err != nil {
+			// 原件已经提交，客户端可继续使用并看到优化失败的原因。
+			saved.OptimizeStatus = AssetOptimizeStatusFailed
+			saved.OptimizeError = "优化任务入队失败，已保留原件"
+			statusErr := markAssetOptimizeStatus(saved, saved.OptimizeStatus, saved.OptimizeError)
+			log.Printf("地形资产 %s 优化任务入队失败: %v", saved.Id, errors.Join(err, statusErr))
+		}
 	}
 	res := mapAssetResponse(saved)
 	return &res, nil
 }
 
 // PromoteAssetToShared 零拷贝将大陆私有资产晋升为公用公开资产（不搬迁物理文件、原大陆引用 URL 保持有效）。
+// 严格遵循 pla_planet -> pla_terrain_continent -> pla_terrain_asset 锁序。
 func PromoteAssetToShared(id string, user *security.JwtUser) (*AssetResponse, error) {
 	if user == nil || user.Id == 0 {
 		return nil, bizerr.Unauthorized()
@@ -941,8 +1095,23 @@ func PromoteAssetToShared(id string, user *security.JwtUser) (*AssetResponse, er
 	if domain.Db == nil {
 		return nil, fmt.Errorf("terrain asset db not initialized")
 	}
+	var pre terrain_domain.Asset
+	if err := domain.Db.Select("id, owner_continent_id, origin, author_id").Where("id = ?", normalized).First(&pre).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, bizerr.NotFound("动态地形资产不存在")
+		}
+		return nil, err
+	}
+	if pre.Origin == AssetOriginOfficial || pre.AuthorId != user.Id {
+		return nil, bizerr.Forbidden("仅资产原作者可将该私有资产晋升为公用")
+	}
 	var updated terrain_domain.Asset
 	err := domain.Db.Transaction(func(tx *gorm.DB) error {
+		if pre.OwnerContinentId != 0 {
+			if _, err := AssertContinentWriteAccess(tx, pre.OwnerContinentId, user.Id); err != nil {
+				return err
+			}
+		}
 		var existing terrain_domain.Asset
 		if ferr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("id = ?", normalized).First(&existing).Error; ferr != nil {
@@ -953,6 +1122,15 @@ func PromoteAssetToShared(id string, user *security.JwtUser) (*AssetResponse, er
 		}
 		if existing.Origin == AssetOriginOfficial || existing.AuthorId != user.Id {
 			return bizerr.Forbidden("仅资产原作者可将该私有资产晋升为公用")
+		}
+		if existing.Scope == AssetScopeShared && existing.Visibility == AssetVisibilityPublic {
+			updated = existing
+			return nil
+		}
+		if existing.OwnerContinentId != 0 {
+			if err := changeContinentUsage(tx, existing, existing); err != nil {
+				return err
+			}
 		}
 		existing.Scope = AssetScopeShared
 		existing.Visibility = AssetVisibilityPublic
@@ -968,11 +1146,15 @@ func PromoteAssetToShared(id string, user *security.JwtUser) (*AssetResponse, er
 		return nil, err
 	}
 	InvalidateDynamicAssetCache(normalized)
+	if updated.OwnerContinentId != 0 {
+		InvalidateContinentReferenceCache(updated.OwnerContinentId)
+	}
 	res := mapAssetResponse(updated)
 	return &res, nil
 }
 
 // DeleteAsset 由资产作者删除动态资产：若仍被其他星球或模板引用则拒绝硬删，否则即时清理文件与缓存。
+// 严格遵循 pla_planet -> pla_terrain_continent -> pla_terrain_asset 锁序；允许从已归档大陆删除无引用资产以解除残留依赖。
 func DeleteAsset(id string, user *security.JwtUser) error {
 	if user == nil || user.Id == 0 {
 		return bizerr.Unauthorized()
@@ -984,9 +1166,26 @@ func DeleteAsset(id string, user *security.JwtUser) error {
 	if domain.Db == nil {
 		return fmt.Errorf("terrain asset db not initialized")
 	}
-	var deletedPaths []string
-	var removeSharedDir string
+	var pre terrain_domain.Asset
+	if err := domain.Db.Select("id, owner_continent_id, origin, author_id").Where("id = ?", normalized).First(&pre).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return bizerr.NotFound("动态地形资产不存在")
+		}
+		return err
+	}
+	if pre.Origin == AssetOriginOfficial {
+		return bizerr.Forbidden("官方大陆资产受保护，不可删除")
+	}
+	if pre.AuthorId != user.Id {
+		return bizerr.Forbidden("仅资产原作者可删除该动态资产")
+	}
+	var deleted terrain_domain.Asset
 	err := domain.Db.Transaction(func(tx *gorm.DB) error {
+		if pre.OwnerContinentId != 0 {
+			if _, err := assertContinentOwnerAccess(tx, pre.OwnerContinentId, user.Id, true); err != nil {
+				return err
+			}
+		}
 		var existing terrain_domain.Asset
 		findErr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("id = ?", normalized).
@@ -1010,30 +1209,20 @@ func DeleteAsset(id string, user *security.JwtUser) error {
 		if refCount > 0 {
 			return bizerr.Conflict("该资产仍被已发布星球或大陆引用，无法直接删除")
 		}
-		if existing.Scope == AssetScopeContinent {
-			for _, rel := range []string{existing.FilePath, existing.Lod1FilePath, existing.Lod2FilePath, existing.Ktx2FilePath, existing.NormalFilePath, existing.DataFilePath} {
-				cleaned := strings.TrimLeft(filepath.ToSlash(strings.TrimSpace(rel)), "/")
-				if cleaned != "" && !strings.Contains(cleaned, "..") {
-					deletedPaths = append(deletedPaths, filepath.Join(ds.TerrainAssetsRoot(), filepath.FromSlash(cleaned)))
-				}
-			}
-		} else {
-			slug := assetSlugFromRow(existing)
-			if existing.Kind != "" && slug != "" {
-				removeSharedDir = assetStorageDir(existing.Kind, slug)
+		if existing.OwnerContinentId != 0 {
+			if err := changeContinentUsage(tx, existing, terrain_domain.Asset{}); err != nil {
+				return err
 			}
 		}
+		deleted = existing
 		return tx.Delete(&existing).Error
 	})
 	if err != nil {
 		return err
 	}
-	for _, full := range deletedPaths {
-		_ = os.Remove(full)
-	}
-	if removeSharedDir != "" {
-		_ = os.RemoveAll(removeSharedDir)
-	}
 	InvalidateDynamicAssetCache(normalized)
-	return nil
+	if deleted.OwnerContinentId != 0 {
+		InvalidateContinentReferenceCache(deleted.OwnerContinentId)
+	}
+	return reconcileAssetFiles(deleted, nil)
 }

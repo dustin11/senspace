@@ -12,6 +12,7 @@ import (
 	"image"
 	_ "image/jpeg"
 	"image/png"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,7 +21,6 @@ import (
 	"time"
 
 	"senspace/domain"
-	"senspace/domain/ds"
 	terrain_domain "senspace/domain/planet/terrain"
 	"senspace/domain/task"
 	"senspace/pkg/bizerr"
@@ -47,9 +47,10 @@ const (
 )
 
 type terrainAssetOptimizePayload struct {
-	AssetId  string `json:"assetId"`
-	Revision int64  `json:"revision"`
-	AuthorId uint64 `json:"authorId"`
+	AssetId     string `json:"assetId"`
+	Revision    int64  `json:"revision"`
+	AuthorId    uint64 `json:"authorId"`
+	ContentHash string `json:"contentHash"` // 同名资产删除重建后可能再次从修订 1 开始
 }
 
 // ModelOptimizeResult 保存 gltfpack 三档优化输出与统一视觉碰撞网格。
@@ -132,7 +133,7 @@ func enqueueTerrainAssetOptimizeTask(row terrain_domain.Asset) error {
 	if domain.Db == nil || row.Id == "" {
 		return nil
 	}
-	taskKey := fmt.Sprintf("%s:r%d", row.Id, row.Revision)
+	taskKey := fmt.Sprintf("%s:r%d:%s", row.Id, row.Revision, row.ContentHash)
 	_, err := task_service.Enqueue(task_service.EnqueueRequest{
 		TaskType:      task.TypeTerrainAssetOptimize,
 		TaskKey:       taskKey,
@@ -142,9 +143,10 @@ func enqueueTerrainAssetOptimizeTask(row terrain_domain.Asset) error {
 		DedupeKey:     "terrain-asset-opt:" + taskKey,
 		SourceVersion: strconv.FormatInt(row.Revision, 10),
 		Payload: terrainAssetOptimizePayload{
-			AssetId:  row.Id,
-			Revision: row.Revision,
-			AuthorId: row.AuthorId,
+			AssetId:     row.Id,
+			Revision:    row.Revision,
+			AuthorId:    row.AuthorId,
+			ContentHash: row.ContentHash,
 		},
 		Priority: 80,
 		MaxRetry: 2,
@@ -184,51 +186,50 @@ func runTerrainAssetOptimizeTask(item *task.AsyncTask) error {
 	if err != nil {
 		return err
 	}
-	if row.Revision != payload.Revision || row.Status != AssetStatusReady {
+	if row.Revision != payload.Revision || row.Status != AssetStatusReady || row.OptimizeStatus == AssetOptimizeStatusReady ||
+		(payload.ContentHash != "" && row.ContentHash != payload.ContentHash) || row.AuthorId != payload.AuthorId {
 		return nil
 	}
-
-	// 标记处理中状态（按 revision 守卫，防止覆盖新版本）。
-	_ = domain.Db.Model(&terrain_domain.Asset{}).
-		Where("id = ? AND revision = ?", row.Id, row.Revision).
-		Updates(map[string]any{
-			"optimize_status": AssetOptimizeStatusProcessing,
-			"optimize_error":  "",
-		}).Error
-
+	if err := markAssetOptimizeStatus(row, AssetOptimizeStatusProcessing, ""); err != nil {
+		return err
+	}
 	relPath := strings.TrimLeft(filepath.ToSlash(row.FilePath), "/")
-	fullInputPath := filepath.Join(ds.TerrainAssetsRoot(), filepath.FromSlash(relPath))
-	if !snapshot.Exists(fullInputPath) {
-		markAssetOptimizeStatus(row.Id, row.Revision, AssetOptimizeStatusFailed, "源资产文件缺失")
-		return fmt.Errorf("%w: 源资产文件缺失", task_service.ErrPermanentFailure)
-	}
-
-	switch row.Kind {
-	case AssetKindModel:
-		return runModelOptimizeForRow(row, fullInputPath)
-	case AssetKindTexture:
-		return runTextureOptimizeForRow(row, fullInputPath)
+	root, _ := resolveAssetStorageRoot(row.OwnerContinentId)
+	fullInputPath := filepath.Join(root, filepath.FromSlash(relPath))
+	switch {
+	case !snapshot.Exists(fullInputPath):
+		err = fmt.Errorf("%w: 源资产文件缺失", task_service.ErrPermanentFailure)
+	case row.Kind == AssetKindModel:
+		err = runModelOptimizeForRow(row, fullInputPath)
+	case row.Kind == AssetKindTexture:
+		err = runTextureOptimizeForRow(row, fullInputPath)
 	default:
-		markAssetOptimizeStatus(row.Id, row.Revision, AssetOptimizeStatusSkipped, "")
+		return markAssetOptimizeStatus(row, AssetOptimizeStatusSkipped, "")
+	}
+	if err == nil {
 		return nil
 	}
+	// 编码、写盘或配额校验失败时仍保留原件，任务与资产都要结束处理中状态。
+	message := "资产优化失败，已保留原件"
+	if errors.Is(err, task_service.ErrPermanentFailure) {
+		message = truncateOptimizeErr(err)
+	}
+	return errors.Join(err, markAssetOptimizeStatus(row, AssetOptimizeStatusFailed, message))
 }
 
 func runModelOptimizeForRow(row terrain_domain.Asset, fullInputPath string) error {
 	gltfpackBin := ResolveGltfpackExecutable()
 	if gltfpackBin == "" {
-		markAssetOptimizeStatus(row.Id, row.Revision, AssetOptimizeStatusSkipped, "gltfpack 未安装，保留原始合规 GLB")
-		return nil
+		return markAssetOptimizeStatus(row, AssetOptimizeStatusSkipped, "gltfpack 未安装，保留原始合规 GLB")
 	}
 	res, err := OptimizeModelGLB(gltfpackBin, fullInputPath, row.TriangleCount)
 	if err != nil {
-		markAssetOptimizeStatus(row.Id, row.Revision, AssetOptimizeStatusFailed, truncateOptimizeErr(err))
 		return fmt.Errorf("%w: %v", task_service.ErrPermanentFailure, err)
 	}
 
 	slug := assetSlugFromRow(row)
 	dir, relDir := assetStoragePathsForRow(row)
-	keepFiles := map[string]struct{}{}
+	outputs := map[string][]byte{}
 
 	newFilePath := row.FilePath
 	newFileBytes := row.FileBytes
@@ -237,44 +238,27 @@ func runModelOptimizeForRow(row terrain_domain.Asset, fullInputPath string) erro
 	newVertices := row.VertexCount
 	if len(res.Lod0Bytes) > 0 && len(res.Lod0Bytes) < row.FileBytes {
 		lod0Name := assetFileName(slug, row.Revision, res.Lod0Hash, "glb")
-		if _, werr := snapshot.WriteRawBinaryAtomic(dir, lod0Name, res.Lod0Bytes); werr != nil {
-			return werr
-		}
+		outputs[lod0Name] = res.Lod0Bytes
 		newFilePath = relDir + "/" + lod0Name
 		newFileBytes = len(res.Lod0Bytes)
 		newContentHash = res.Lod0Hash
 		newTriangles = res.Lod0Triangles
 		newVertices = res.Lod0Vertices
 	}
-	keepFiles[filepath.Base(newFilePath)] = struct{}{}
 
 	var lod1Path, lod2Path string
 	if len(res.Lod1Bytes) > 0 {
 		lod1Name := assetVariantFileName(slug, row.Revision, newContentHash, "lod1.glb")
-		if _, werr := snapshot.WriteRawBinaryAtomic(dir, lod1Name, res.Lod1Bytes); werr != nil {
-			return werr
-		}
+		outputs[lod1Name] = res.Lod1Bytes
 		lod1Path = relDir + "/" + lod1Name
-		keepFiles[lod1Name] = struct{}{}
 	}
 	if len(res.Lod2Bytes) > 0 {
 		lod2Name := assetVariantFileName(slug, row.Revision, newContentHash, "lod2.glb")
-		if _, werr := snapshot.WriteRawBinaryAtomic(dir, lod2Name, res.Lod2Bytes); werr != nil {
-			return werr
-		}
+		outputs[lod2Name] = res.Lod2Bytes
 		lod2Path = relDir + "/" + lod2Name
-		keepFiles[lod2Name] = struct{}{}
 	}
 
-	err = domain.Db.Transaction(func(tx *gorm.DB) error {
-		var current terrain_domain.Asset
-		if ferr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("id = ?", row.Id).First(&current).Error; ferr != nil {
-			return ferr
-		}
-		if current.Revision != row.Revision {
-			return nil
-		}
+	return commitAssetOptimization(row, dir, outputs, func(current *terrain_domain.Asset) {
 		current.FilePath = newFilePath
 		current.FileBytes = newFileBytes
 		current.ContentHash = newContentHash
@@ -298,58 +282,38 @@ func runModelOptimizeForRow(row terrain_domain.Asset, fullInputPath string) erro
 				current.CollisionJson = string(encoded)
 			}
 		}
-		current.OptimizeStatus = AssetOptimizeStatusReady
-		current.OptimizeError = ""
-		current.UpdatedAt = time.Now()
-		return tx.Save(&current).Error
 	})
-	if err != nil {
-		return err
-	}
-	snapshot.PruneOldFilesKeepSet(dir, slug+"-r", "", keepFiles, snapshot.DefaultPruneGrace, 0)
-	InvalidateDynamicAssetCache(row.Id)
-	return nil
 }
 
 func runTextureOptimizeForRow(row terrain_domain.Asset, fullInputPath string) error {
 	ktxBin := ResolveKtxExecutable()
 	if ktxBin == "" {
-		markAssetOptimizeStatus(row.Id, row.Revision, AssetOptimizeStatusSkipped, "ktx 工具未安装，保留原始合规贴图")
-		return nil
+		return markAssetOptimizeStatus(row, AssetOptimizeStatusSkipped, "ktx 工具未安装，保留原始合规贴图")
 	}
 	res, err := OptimizeTextureToKTX2(ktxBin, fullInputPath, row.Format)
 	if err != nil {
-		markAssetOptimizeStatus(row.Id, row.Revision, AssetOptimizeStatusFailed, truncateOptimizeErr(err))
 		return fmt.Errorf("%w: %v", task_service.ErrPermanentFailure, err)
 	}
 	if res.Skipped {
-		markAssetOptimizeStatus(row.Id, row.Revision, AssetOptimizeStatusSkipped, res.SkipReason)
-		return nil
+		return markAssetOptimizeStatus(row, AssetOptimizeStatusSkipped, res.SkipReason)
 	}
 
 	slug := assetSlugFromRow(row)
 	dir, relDir := assetStoragePathsForRow(row)
-	keepFiles := map[string]struct{}{
-		filepath.Base(row.FilePath): {},
-	}
-	if row.NormalFilePath != "" {
-		keepFiles[filepath.Base(row.NormalFilePath)] = struct{}{}
-	}
+	outputs := map[string][]byte{}
 	ktx2RelPath := row.FilePath
 	if !res.AlreadyKtx2 && len(res.Ktx2Bytes) > 0 {
 		ktx2Name := assetVariantFileName(slug, row.Revision, row.ContentHash, "uastc.ktx2")
-		if _, werr := snapshot.WriteRawBinaryAtomic(dir, ktx2Name, res.Ktx2Bytes); werr != nil {
-			return werr
-		}
+		outputs[ktx2Name] = res.Ktx2Bytes
 		ktx2RelPath = relDir + "/" + ktx2Name
-		keepFiles[ktx2Name] = struct{}{}
 	}
 
 	// 若附带了非 KTX2 的法线贴图，以线性色彩空间同步转为 BasisU UASTC KTX2（保留通道精度不破坏法线方向）。
 	normalRelPath := row.NormalFilePath
 	if row.NormalFilePath != "" {
 		normClean := strings.TrimLeft(filepath.ToSlash(row.NormalFilePath), "/")
-		normFull := filepath.Join(ds.TerrainAssetsRoot(), filepath.FromSlash(normClean))
+		root, _ := resolveAssetStorageRoot(row.OwnerContinentId)
+		normFull := filepath.Join(root, filepath.FromSlash(normClean))
 		normFmt := strings.TrimPrefix(strings.ToLower(filepath.Ext(normClean)), ".")
 		if normFmt == "jpeg" {
 			normFmt = "jpg"
@@ -357,38 +321,99 @@ func runTextureOptimizeForRow(row terrain_domain.Asset, fullInputPath string) er
 		if normFmt != "ktx2" && snapshot.Exists(normFull) {
 			if normRes, nerr := OptimizeTextureToKTX2WithMode(ktxBin, normFull, normFmt, true); nerr == nil && normRes != nil && !normRes.Skipped && len(normRes.Ktx2Bytes) > 0 {
 				normKtxName := assetVariantFileName(slug, row.Revision, row.ContentHash, "normal.uastc.ktx2")
-				if _, nwerr := snapshot.WriteRawBinaryAtomic(dir, normKtxName, normRes.Ktx2Bytes); nwerr == nil {
-					normalRelPath = relDir + "/" + normKtxName
-					keepFiles[normKtxName] = struct{}{}
-				}
+				outputs[normKtxName] = normRes.Ktx2Bytes
+				normalRelPath = relDir + "/" + normKtxName
 			}
 		}
 	}
 
-	err = domain.Db.Transaction(func(tx *gorm.DB) error {
-		var current terrain_domain.Asset
-		if ferr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("id = ?", row.Id).First(&current).Error; ferr != nil {
-			return ferr
-		}
-		if current.Revision != row.Revision {
-			return nil
-		}
+	return commitAssetOptimization(row, dir, outputs, func(current *terrain_domain.Asset) {
 		current.Ktx2FilePath = ktx2RelPath
 		if normalRelPath != "" {
 			current.NormalFilePath = normalRelPath
 		}
+	})
+}
+
+// 耗时的编码与磁盘写入均在事务外完成；入库前按全局锁序（pla_planet -> pla_terrain_continent -> pla_terrain_asset）
+// 重新校验版本与大陆状态，资产或大陆在编码期间被删除/归档时静默退出并回收本次临时产物，不触发无效重试。
+func commitAssetOptimization(row terrain_domain.Asset, dir string, outputs map[string][]byte, apply func(*terrain_domain.Asset)) error {
+	// 1. 写盘前先做无锁版本与大陆状态预检，避免向已删除或已归档大陆写入残留文件。
+	var pre terrain_domain.Asset
+	if err := domain.Db.Select("id, revision, content_hash, author_id, status, optimize_status, owner_continent_id").Where("id = ?", row.Id).First(&pre).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
+	if pre.Revision != row.Revision || pre.ContentHash != row.ContentHash || pre.AuthorId != row.AuthorId || pre.Status != AssetStatusReady || pre.OptimizeStatus == AssetOptimizeStatusReady {
+		return nil
+	}
+	if pre.OwnerContinentId != 0 {
+		var c terrain_domain.Continent
+		if err := domain.Db.Select("id, status").Where("id = ? AND status <> 'deleted'", pre.OwnerContinentId).Take(&c).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		if c.Status == "archived" {
+			return nil
+		}
+	}
+
+	// 2. 事务外落盘优化产物，缩短行锁持有时间。
+	var written assetWrites
+	for name, raw := range outputs {
+		if err := written.write(dir, name, raw); err != nil {
+			return finishAssetWrite(row, written, err)
+		}
+	}
+
+	applied := false
+	err := domain.Db.Transaction(func(tx *gorm.DB) error {
+		if row.OwnerContinentId != 0 {
+			continent, cerr := lockContinentHierarchyForSystem(tx, row.OwnerContinentId)
+			if cerr != nil {
+				if bizerr.IsKind(cerr, bizerr.KindNotFound) {
+					return nil
+				}
+				return cerr
+			}
+			if continent.Status == "archived" {
+				return nil
+			}
+		}
+		var current terrain_domain.Asset
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", row.Id).First(&current).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		if current.Revision != row.Revision || current.ContentHash != row.ContentHash || current.AuthorId != row.AuthorId || current.Status != AssetStatusReady || current.OptimizeStatus == AssetOptimizeStatusReady {
+			return nil
+		}
+		before := current
+		apply(&current)
 		current.OptimizeStatus = AssetOptimizeStatusReady
 		current.OptimizeError = ""
 		current.UpdatedAt = time.Now()
+		if err := changeContinentUsage(tx, before, current); err != nil {
+			return err
+		}
+		applied = true
 		return tx.Save(&current).Error
 	})
-	if err != nil {
-		return err
+	if err == nil && !applied {
+		if len(written) > 0 {
+			if cerr := reconcileAssetFiles(row, written); cerr != nil {
+				log.Printf("清理过期优化产物 %s 失败: %v", row.Id, cerr)
+			}
+		}
+		return nil
 	}
-	snapshot.PruneOldFilesKeepSet(dir, slug+"-r", "", keepFiles, snapshot.DefaultPruneGrace, 0)
-	InvalidateDynamicAssetCache(row.Id)
-	return nil
+	return finishAssetWrite(row, written, err)
 }
 
 // OptimizeModelGLB 使用原生 gltfpack 对模型执行 LOD0 meshopt 压缩及 LOD1(~40%) / LOD2(~18%) 锁边界自动减面。
@@ -628,12 +653,11 @@ func assetVariantFileName(slug string, revision int64, contentHash, variantSuffi
 	return fmt.Sprintf("%s-r%d-%s.%s", slug, revision, shortHash, variantSuffix)
 }
 
-func markAssetOptimizeStatus(id string, revision int64, status, errMsg string) {
-	if domain.Db == nil {
-		return
-	}
-	_ = domain.Db.Model(&terrain_domain.Asset{}).
-		Where("id = ? AND revision = ?", id, revision).
+// 迟到的任务不能覆盖已完成的优化结果，也不能修改同名重建的资产。
+func markAssetOptimizeStatus(row terrain_domain.Asset, status, errMsg string) error {
+	return domain.Db.Model(&terrain_domain.Asset{}).
+		Where("id = ? AND revision = ? AND content_hash = ? AND author_id = ?", row.Id, row.Revision, row.ContentHash, row.AuthorId).
+		Where("status = ? AND optimize_status <> ?", AssetStatusReady, AssetOptimizeStatusReady).
 		Updates(map[string]any{
 			"optimize_status": status,
 			"optimize_error":  errMsg,

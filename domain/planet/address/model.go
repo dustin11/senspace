@@ -50,7 +50,7 @@ type SpatialAddress struct {
 	RoadUid string `json:"roadUid" gorm:"column:road_uid;type:varchar(128);not null;default:'';comment:关联道路ID"`
 	// 可读编号（大陆 C01 / 道路 R001 / 建筑 B001 / 房间 101）。
 	Code string `json:"code" gorm:"column:code;type:varchar(64);not null;uniqueIndex:idx_pla_addr_planet_code,priority:4;comment:可读编号"`
-	// 完整可读地址路径（例如 P10001/C01/R001/B001/101）。
+	// 完整可读地址路径（例如 P1001/C01/R001/B001/101）。
 	FullAddress string `json:"fullAddress" gorm:"column:full_address;type:varchar(255);not null;index:idx_pla_addr_full;comment:完整可读地址"`
 	// 星球内快捷短码（例如 C01、R001、B001、B001-101）。
 	ShortCode string `json:"shortCode" gorm:"column:short_code;type:varchar(128);not null;index:idx_pla_addr_planet_short,priority:2;comment:星球内短码"`

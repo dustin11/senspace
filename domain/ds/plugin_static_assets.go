@@ -53,6 +53,14 @@ func TerrainAssetsRoot() string {
 	return filepath.Join("runtime", "terrain-assets")
 }
 
+// 独立大陆资源与公用资产分根存储，仅允许内部直出。
+func TerrainContinentsRoot() string {
+	if base := strings.TrimSpace(setting.Config.App.RuntimeRootPath); base != "" {
+		return filepath.Join(base, "terrain-continents")
+	}
+	return filepath.Join("runtime", "terrain-continents")
+}
+
 // 插件实例资源目录。
 func PluginAssetInstanceDir(scope PluginAssetScope) string {
 	return filepath.Join(append([]string{PluginAssetsRoot()}, scope.StaticPathParts()...)...)

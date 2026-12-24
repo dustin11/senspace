@@ -1,6 +1,8 @@
 package terrain
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"image"
 	"image/color"
@@ -11,31 +13,36 @@ import (
 	"testing"
 	"time"
 
+	terrain_domain "senspace/domain/planet/terrain"
+	"senspace/pkg/bizerr"
 	"senspace/pkg/setting"
 	"senspace/service/planet/snapshot"
 )
 
 func TestContinentNamingAndScopedAssetIDs(t *testing.T) {
-	if got := NormalizeContinentID("  Fairytale "); got != "fairytale" {
-		t.Fatalf("expected trimmed lowercase fairytale, got %q", got)
+	for _, bad := range []string{"0", "001", "1000", "-1", " 1", "1 ", "fairytale", "12345678901234567890"} {
+		if IsValidContinentID(bad) {
+			t.Fatalf("accepted invalid id %q", bad)
+		}
+		if _, _, _, ok := ParseContinentAssetID("continent:" + bad + ":model:x"); ok {
+			t.Fatalf("accepted invalid asset owner %q", bad)
+		}
 	}
-	if got := NormalizeContinentID("storybook"); got == "fairytale" {
-		t.Fatalf("legacy storybook alias should be removed, got %q", got)
+	for _, good := range []string{"1", "999", "1001", "9999999999999999999"} {
+		if _, err := ParseContinentID(good); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if got := NormalizeAnyDynamicAssetID("continent:Fairytale:model:clock-face"); got != "continent:fairytale:model:clock-face" {
-		t.Fatalf("expected canonical fairytale asset ID, got %q", got)
-	}
-
-	cid, assetType, slug, ok := ParseContinentAssetID("continent:desert-demo:tex:red-dunes")
-	if !ok || cid != "desert-demo" || assetType != "tex" || slug != "red-dunes" {
+	cid, assetType, slug, ok := ParseContinentAssetID("continent:1001:tex:red-dunes")
+	if !ok || cid != "1001" || assetType != "tex" || slug != "red-dunes" {
 		t.Fatalf("unexpected parse result: cid=%q type=%q slug=%q ok=%v", cid, assetType, slug, ok)
 	}
 
-	fullID, normSlug, scope, ownerCID, err := NormalizeScopedAssetID("oasis-arch", AssetKindModel, AssetScopeContinent, "desert-demo")
+	fullID, normSlug, scope, ownerCID, err := NormalizeScopedAssetID("oasis-arch", AssetKindModel, AssetScopeContinent, "1001")
 	if err != nil {
 		t.Fatalf("NormalizeScopedAssetID failed: %v", err)
 	}
-	if fullID != "continent:desert-demo:model:oasis-arch" || normSlug != "oasis-arch" || scope != AssetScopeContinent || ownerCID != "desert-demo" {
+	if fullID != "continent:1001:model:oasis-arch" || normSlug != "oasis-arch" || scope != AssetScopeContinent || ownerCID != "1001" {
 		t.Fatalf("unexpected scoped asset: full=%q slug=%q scope=%q owner=%q", fullID, normSlug, scope, ownerCID)
 	}
 }
@@ -43,24 +50,24 @@ func TestContinentNamingAndScopedAssetIDs(t *testing.T) {
 func TestExtractReferencedAssetIDs_SharedAndContinentScoped(t *testing.T) {
 	raw := []byte(`{
 		"platforms": [{
-			"materialId": "continent:fairytale:tex:pasture",
+			"materialId": "continent:1:tex:pasture",
 			"surfaceBlend": {
 				"base": "dyn-tex:shared-sand",
-				"steep": { "materialId": "continent:desert-demo:tex:red-cliff" }
+				"steep": { "materialId": "continent:1001:tex:red-cliff" }
 			}
 		}],
 		"objects": [
-			{ "presetId": "continent:fairytale:model:clock-face" },
-			{ "presetId": "continent:desert-demo:model:oasis-arch", "materialId": "dyn-tex:shared-sand" },
+			{ "presetId": "continent:1:model:clock-face" },
+			{ "presetId": "continent:1001:model:oasis-arch", "materialId": "dyn-tex:shared-sand" },
 			{ "presetId": "rock" }
 		]
 	}`)
 	ids := ExtractReferencedAssetIDsFromTerrainJSON(raw)
 	want := []string{
-		"continent:desert-demo:model:oasis-arch",
-		"continent:desert-demo:tex:red-cliff",
-		"continent:fairytale:model:clock-face",
-		"continent:fairytale:tex:pasture",
+		"continent:1001:model:oasis-arch",
+		"continent:1001:tex:red-cliff",
+		"continent:1:model:clock-face",
+		"continent:1:tex:pasture",
 		"dyn-tex:shared-sand",
 	}
 	if len(ids) != len(want) {
@@ -73,14 +80,30 @@ func TestExtractReferencedAssetIDs_SharedAndContinentScoped(t *testing.T) {
 	}
 }
 
+func useTestContinents(t *testing.T) {
+	old := lookupContinent
+	t.Cleanup(func() { lookupContinent = old })
+	lookupContinent = func(id uint64) (*terrain_domain.Continent, error) {
+		if id == 1 {
+			official := terrain_domain.OfficialContinent()
+			return &official, nil
+		}
+		if id == 1001 || id == 1002 {
+			return &terrain_domain.Continent{Id: id, Origin: "user", Status: "published", Visibility: "public", Revision: 1}, nil
+		}
+		return nil, bizerr.NotFound("")
+	}
+}
+
 func TestContinentManifestAndFileAccess_FairytaleAndSecondContinentIsolation(t *testing.T) {
+	useTestContinents(t)
 	tmpRoot := t.TempDir()
 	origRoot := setting.Config.App.RuntimeRootPath
 	setting.Config.App.RuntimeRootPath = tmpRoot
 	defer func() { setting.Config.App.RuntimeRootPath = origRoot }()
 
 	// 1. 构造 1 号官方童话大陆包（fairytale）
-	fairytaleRoot := filepath.Join(tmpRoot, "terrain-assets", "continents", "fairytale")
+	fairytaleRoot := filepath.Join(tmpRoot, "terrain-continents", "1")
 	if _, err := snapshot.WriteRawBinaryAtomic(filepath.Join(fairytaleRoot, "models"), "fairytale-clock-kit.glb", []byte("clock-glb")); err != nil {
 		t.Fatalf("write fairytale glb: %v", err)
 	}
@@ -89,7 +112,7 @@ func TestContinentManifestAndFileAccess_FairytaleAndSecondContinentIsolation(t *
 	}
 	fairytaleManifest := ContinentAssetManifest{
 		SchemaVersion: 1,
-		ContinentId:   "fairytale",
+		ContinentId:   "1",
 		Name:          "童话大陆",
 		Origin:        AssetOriginOfficial,
 		Revision:      1,
@@ -111,7 +134,7 @@ func TestContinentManifestAndFileAccess_FairytaleAndSecondContinentIsolation(t *
 		},
 		Materials: map[string]ContinentMaterialManifest{
 			"pasture": {
-				Id:               "continent:fairytale:tex:pasture",
+				Id:               "continent:1:tex:pasture",
 				LegacyTextureSet: "ground-storybook-pasture",
 				Format:           "ktx2",
 				ContentHash:      "mhash",
@@ -127,49 +150,49 @@ func TestContinentManifestAndFileAccess_FairytaleAndSecondContinentIsolation(t *
 		t.Fatalf("write fairytale manifest: %v", err)
 	}
 
-	// 直接按标准标识 fairytale 读取清单与文件（旧别名 storybook 不再映射）
-	m, etag, err := GetContinentManifest("fairytale", 0)
+	// 直接按标准编号 1 读取清单与文件（旧别名 storybook 不再映射）
+	m, etag, err := GetContinentManifest("1", 0)
 	if err != nil {
-		t.Fatalf("GetContinentManifest(fairytale) failed: %v", err)
+		t.Fatalf("GetContinentManifest(1) failed: %v", err)
 	}
-	if m.ContinentId != "fairytale" || etag == "" {
+	if m.ContinentId != "1" || etag == "" {
 		t.Fatalf("unexpected fairytale manifest: id=%q etag=%q", m.ContinentId, etag)
 	}
 	pack := m.Packs["fairytale-clock-kit"]
-	if pack.Lods[0] != "/api/v1/terrain-continents/fairytale/files/models/fairytale-clock-kit.glb?v=h0" {
+	if pack.Lods[0] != "/api/v1/terrain-continents/1/files/models/fairytale-clock-kit.glb?v=h0" {
 		t.Fatalf("unexpected resolved pack URL: %q", pack.Lods[0])
 	}
 	if _, _, err := GetContinentManifest("storybook", 0); err == nil {
 		t.Fatalf("expected legacy storybook alias lookup to fail")
 	}
 
-	access, err := ResolveContinentFileAccess("fairytale", "models/fairytale-clock-kit.glb", "h0", 0)
+	access, err := ResolveContinentFileAccess("1", "models/fairytale-clock-kit.glb", "h0", 0)
 	if err != nil {
 		t.Fatalf("ResolveContinentFileAccess failed: %v", err)
 	}
-	if access.RelURLPath != "continents/fairytale/models/fairytale-clock-kit.glb" || access.MimeType != "model/gltf-binary" {
+	if access.InternalPrefix != "/_internal/terrain-continents/" || access.RelURLPath != "1/models/fairytale-clock-kit.glb" || access.MimeType != "model/gltf-binary" {
 		t.Fatalf("unexpected file access: %+v", access)
 	}
 
 	// 拒绝路径越界访问
-	if _, err := ResolveContinentFileAccess("fairytale", "../secret.txt", "", 0); err == nil {
+	if _, err := ResolveContinentFileAccess("1", "../secret.txt", "", 0); err == nil {
 		t.Fatalf("expected path traversal rejection")
 	}
 
-	// 2. 构造 2 号独立大陆包（desert-demo），验证与 fairytale 完全隔离并存
-	desertRoot := filepath.Join(tmpRoot, "terrain-assets", "continents", "desert-demo")
+	// 2. 构造 1001 号独立大陆包，验证与 fairytale 完全隔离并存
+	desertRoot := filepath.Join(tmpRoot, "terrain-continents", "1001")
 	if _, err := snapshot.WriteRawBinaryAtomic(filepath.Join(desertRoot, "models"), "oasis-arch.glb", []byte("oasis-glb")); err != nil {
 		t.Fatalf("write desert glb: %v", err)
 	}
 	desertManifest := ContinentAssetManifest{
 		SchemaVersion: 1,
-		ContinentId:   "desert-demo",
+		ContinentId:   "1001",
 		Name:          "沙漠绿洲测试大陆",
 		Origin:        AssetOriginOfficial,
 		Revision:      1,
 		Models: map[string]ContinentSingleModelManifest{
 			"oasis-arch": {
-				Id:          "continent:desert-demo:model:oasis-arch",
+				Id:          "continent:1001:model:oasis-arch",
 				Name:        "绿洲石拱",
 				Format:      "glb",
 				ContentHash: "dh1",
@@ -182,11 +205,11 @@ func TestContinentManifestAndFileAccess_FairytaleAndSecondContinentIsolation(t *
 		t.Fatalf("write desert manifest: %v", err)
 	}
 
-	dm, _, err := GetContinentManifest("desert-demo", 0)
+	dm, _, err := GetContinentManifest("1001", 0)
 	if err != nil {
-		t.Fatalf("GetContinentManifest(desert-demo) failed: %v", err)
+		t.Fatalf("GetContinentManifest(1001) failed: %v", err)
 	}
-	if len(dm.Packs) != 0 || dm.Models["oasis-arch"].FileUrl != "/api/v1/terrain-continents/desert-demo/files/models/oasis-arch.glb?v=dh1" {
+	if len(dm.Packs) != 0 || dm.Models["oasis-arch"].FileUrl != "/api/v1/terrain-continents/1001/files/models/oasis-arch.glb?v=dh1" {
 		t.Fatalf("unexpected isolated desert manifest: %+v", dm)
 	}
 }
@@ -225,11 +248,11 @@ func TestSnapshotPruneOldFilesKeepSet_RetainsMultiLodSet(t *testing.T) {
 }
 
 func TestNormalizeScopedAssetID_SupportsDataAndPack(t *testing.T) {
-	fullID, slug, scope, cid, err := NormalizeScopedAssetID("scatter-table", AssetKindData, AssetScopeContinent, "desert-ai")
+	fullID, slug, scope, cid, err := NormalizeScopedAssetID("scatter-table", AssetKindData, AssetScopeContinent, "1002")
 	if err != nil {
 		t.Fatalf("expected continent data asset to succeed, got %v", err)
 	}
-	if fullID != "continent:desert-ai:data:scatter-table" || slug != "scatter-table" || scope != AssetScopeContinent || cid != "desert-ai" {
+	if fullID != "continent:1002:data:scatter-table" || slug != "scatter-table" || scope != AssetScopeContinent || cid != "1002" {
 		t.Fatalf("unexpected data asset result: %s %s %s %s", fullID, slug, scope, cid)
 	}
 
@@ -237,16 +260,17 @@ func TestNormalizeScopedAssetID_SupportsDataAndPack(t *testing.T) {
 		t.Fatalf("expected shared data asset to be rejected")
 	}
 
-	packID, packSlug, packScope, packCid, err := NormalizeScopedAssetID("continent:desert-ai:pack:oasis-kit", AssetKindModel, "", "")
+	packID, packSlug, packScope, packCid, err := NormalizeScopedAssetID("continent:1002:pack:oasis-kit", AssetKindModel, "", "")
 	if err != nil {
 		t.Fatalf("expected continent pack model ID to succeed, got %v", err)
 	}
-	if packID != "continent:desert-ai:pack:oasis-kit" || packSlug != "oasis-kit" || packScope != AssetScopeContinent || packCid != "desert-ai" {
+	if packID != "continent:1002:pack:oasis-kit" || packSlug != "oasis-kit" || packScope != AssetScopeContinent || packCid != "1002" {
 		t.Fatalf("unexpected pack asset result: %s %s %s %s", packID, packSlug, packScope, packCid)
 	}
 }
 
 func TestAITerrainCatalog_ExcludesStorybookAndIncludesContinentPrivate(t *testing.T) {
+	useTestContinents(t)
 	tmpRoot := t.TempDir()
 	origRoot := setting.Config.App.RuntimeRootPath
 	setting.Config.App.RuntimeRootPath = tmpRoot
@@ -255,19 +279,19 @@ func TestAITerrainCatalog_ExcludesStorybookAndIncludesContinentPrivate(t *testin
 		InvalidateDynamicAssetCache("")
 	}()
 
-	desertRoot := filepath.Join(tmpRoot, "terrain-assets", "continents", "desert-ai")
+	desertRoot := filepath.Join(tmpRoot, "terrain-continents", "1002")
 	if _, err := snapshot.WriteRawBinaryAtomic(filepath.Join(desertRoot, "models"), "obelisk.glb", []byte("glb")); err != nil {
 		t.Fatalf("write desert glb: %v", err)
 	}
 	manifest := ContinentAssetManifest{
 		SchemaVersion: 1,
-		ContinentId:   "desert-ai",
+		ContinentId:   "1002",
 		Name:          "AI 沙漠大陆",
 		Origin:        AssetOriginOfficial,
 		Revision:      1,
 		Models: map[string]ContinentSingleModelManifest{
 			"obelisk": {
-				Id:          "continent:desert-ai:model:obelisk",
+				Id:          "continent:1002:model:obelisk",
 				Name:        "方尖碑",
 				Format:      "glb",
 				ContentHash: "h1",
@@ -280,7 +304,7 @@ func TestAITerrainCatalog_ExcludesStorybookAndIncludesContinentPrivate(t *testin
 		t.Fatalf("write manifest: %v", err)
 	}
 
-	catalog, err := GetAITerrainCatalog("desert-ai", 0)
+	catalog, err := GetAITerrainCatalog("1002", 0)
 	if err != nil {
 		t.Fatalf("GetAITerrainCatalog failed: %v", err)
 	}
@@ -297,10 +321,10 @@ func TestAITerrainCatalog_ExcludesStorybookAndIncludesContinentPrivate(t *testin
 			t.Fatalf("expected fairytale-private plant %q to be excluded from core AI catalog", plant)
 		}
 	}
-	if catalog.ContinentPrivateAssets == nil || catalog.ContinentPrivateAssets.ContinentId != "desert-ai" {
-		t.Fatalf("expected desert-ai private manifest in catalog, got %+v", catalog.ContinentPrivateAssets)
+	if catalog.ContinentPrivateAssets == nil || catalog.ContinentPrivateAssets.ContinentId != "1002" {
+		t.Fatalf("expected 1002 private manifest in catalog, got %+v", catalog.ContinentPrivateAssets)
 	}
-	if !IsAllowedObjectPresetID("continent:desert-ai:model:obelisk") {
+	if !IsAllowedObjectPresetID("continent:1002:model:obelisk") {
 		t.Fatalf("expected disk continent manifest model ID to pass backend whitelist")
 	}
 }
@@ -334,5 +358,106 @@ func TestOptimizeTextureToKTX2WithMode_LinearNormal(t *testing.T) {
 	}
 	if len(res.Ktx2Bytes) < 64 {
 		t.Fatalf("expected valid KTX2 bytes, got %d", len(res.Ktx2Bytes))
+	}
+}
+
+func TestResolveContinentFileAccess_SymlinkRootAndTrueETagAndManifestBlock(t *testing.T) {
+	useTestContinents(t)
+	baseDir := t.TempDir()
+	realRoot := filepath.Join(baseDir, "real-runtime")
+	symRoot := filepath.Join(baseDir, "sym-runtime")
+	if err := os.MkdirAll(realRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realRoot, symRoot); err != nil {
+		t.Fatalf("create runtime symlink: %v", err)
+	}
+	origRoot := setting.Config.App.RuntimeRootPath
+	setting.Config.App.RuntimeRootPath = symRoot
+	defer func() { setting.Config.App.RuntimeRootPath = origRoot }()
+
+	continentDir := filepath.Join(realRoot, "terrain-continents", "1")
+	payload := []byte("glTF-clock-payload-v1")
+	if _, err := snapshot.WriteRawBinaryAtomic(filepath.Join(continentDir, "models"), "fairytale-clock-kit.glb", payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(continentDir, "manifest.json"), []byte(`{"continentId":"1"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 大陆目录内部符号链接必须被拒绝。
+	outsideFile := filepath.Join(baseDir, "secret.glb")
+	if err := os.WriteFile(outsideFile, []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(continentDir, "models", "escape.glb")); err != nil {
+		t.Fatal(err)
+	}
+
+	sum := sha256.Sum256(payload)
+	trueShort := hex.EncodeToString(sum[:])[:16]
+	wantETag := `"continent-file-1-` + trueShort + `"`
+
+	// 1. 运行根目录经软链挂载时，正常文件可访问且匹配真实哈希时下发 immutable。
+	access, err := ResolveContinentFileAccess("1", "models/fairytale-clock-kit.glb", trueShort, 0)
+	if err != nil {
+		t.Fatalf("expected symlinked runtime root to succeed, got %v", err)
+	}
+	if access.ETag != wantETag || access.CacheControl != "public, max-age=31536000, immutable" {
+		t.Fatalf("unexpected verified access: etag=%q cache=%q", access.ETag, access.CacheControl)
+	}
+
+	// 2. 伪造 ?v= 参数不得污染 ETag，也不得获得 immutable 缓存。
+	forged, err := ResolveContinentFileAccess("1", "models/fairytale-clock-kit.glb", "stale-fake", 0)
+	if err != nil {
+		t.Fatalf("unexpected error on stale version query: %v", err)
+	}
+	if forged.ETag != wantETag || forged.CacheControl != "public, max-age=300" {
+		t.Fatalf("stale ?v= must not forge ETag or immutable cache: etag=%q cache=%q", forged.ETag, forged.CacheControl)
+	}
+
+	// 3. 禁止通过 /files/manifest.json 直接拉取原始磁盘清单。
+	if _, err := ResolveContinentFileAccess("1", "manifest.json", "", 0); !bizerr.IsKind(err, bizerr.KindParameter) {
+		t.Fatalf("expected 400 blocking raw manifest.json, got %v", err)
+	}
+
+	// 4. 大陆目录内部符号链接逃逸必须被拒绝。
+	if _, err := ResolveContinentFileAccess("1", "models/escape.glb", "", 0); !bizerr.IsKind(err, bizerr.KindParameter) {
+		t.Fatalf("expected 400 rejecting internal symlink escape, got %v", err)
+	}
+}
+
+func TestGetContinentManifest_OfficialPreservesRegisteredContentHash(t *testing.T) {
+	old := lookupContinent
+	t.Cleanup(func() { lookupContinent = old })
+	const registeredHash = "25c3dd115549aabc7ca69a894acd3555"
+	lookupContinent = func(id uint64) (*terrain_domain.Continent, error) {
+		if id != 1 {
+			return nil, bizerr.NotFound("")
+		}
+		row := terrain_domain.OfficialContinent()
+		row.Revision = 4
+		row.ManifestHash = registeredHash
+		return &row, nil
+	}
+	tmpRoot := t.TempDir()
+	origRoot := setting.Config.App.RuntimeRootPath
+	setting.Config.App.RuntimeRootPath = tmpRoot
+	defer func() { setting.Config.App.RuntimeRootPath = origRoot }()
+
+	root := filepath.Join(tmpRoot, "terrain-continents", "1")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	disk := `{"schemaVersion":1,"continentId":"1","code":"fairytale","name":"童话大陆","origin":"official","revision":4,"contentHash":"` + registeredHash + `","packs":{},"models":{},"materials":{},"data":{}}`
+	if err := os.WriteFile(filepath.Join(root, "manifest.json"), []byte(disk), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m, etag, err := GetContinentManifest("1", 0)
+	if err != nil {
+		t.Fatalf("GetContinentManifest failed: %v", err)
+	}
+	if m.ContentHash != registeredHash || etag != `"continent-manifest-1-r4-`+registeredHash+`"` {
+		t.Fatalf("official manifest contentHash mismatch: hash=%q etag=%q", m.ContentHash, etag)
 	}
 }

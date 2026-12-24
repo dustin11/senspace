@@ -2756,7 +2756,9 @@ func writeNFTMetadataAndProof(asset factory.Asset, snapshot mintedFactoryAsset, 
 		tokenId = strconv.FormatInt(asset.Id, 10)
 	}
 	var templateItem map[string]any
-	if strings.TrimSpace(asset.TemplateRef) != "" {
+	// 简单铸造引用整份 release.json，没有集合条目可按 id 索引。
+	simpleRelease := asset.AssetKind == factory.AssetKindWhole && asset.CollectionKey == "" && asset.TemplateRef == "release.json"
+	if !simpleRelease && strings.TrimSpace(asset.TemplateRef) != "" {
 		var err error
 		templateItem, err = templateItems.find(releaseStaticDirFromAsset(asset), asset.TemplateRef, asset.ItemId)
 		if err != nil {

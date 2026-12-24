@@ -93,7 +93,7 @@ func packValidatedTerrainObjects(state json.RawMessage) (json.RawMessage, error)
 }
 
 // 对外读取仍返回完整可编辑的物件记录和存储版本摘要。
-func terrainResponseWithObjects(response *DocumentResponse) (*DocumentResponse, error) {
+func ResponseWithObjects(response *DocumentResponse) (*DocumentResponse, error) {
 	state, packed, err := expandTerrainObjectBlock(response.State)
 	if err != nil {
 		return nil, err

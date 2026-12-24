@@ -477,6 +477,10 @@ func mergeTerrainObject(base, current, submitted terrainObject) terrainObject {
 }
 
 func mergeTerrainAssembly(base, current, submitted terrainAssembly) terrainAssembly {
+	// 旧客户端没有版本字段。合并时将包版本与陈设指纹一起保留，避免二者来自不同存档。
+	if submitted.InteriorRevision == nil {
+		submitted.InteriorRevision = current.InteriorRevision
+	}
 	if base.Id == "" {
 		merged := submitted
 		if merged.Building == nil && current.Building != nil {
@@ -488,13 +492,14 @@ func mergeTerrainAssembly(base, current, submitted terrainAssembly) terrainAssem
 		return merged
 	}
 	return terrainAssembly{
-		Id:        submitted.Id,
-		Kind:      submitted.Kind,
-		Name:      pick3WayString(base.Name, current.Name, submitted.Name),
-		Transform: pick3Way(base.Transform, current.Transform, submitted.Transform),
-		MemberIds: mergeMemberIDs(base.MemberIds, current.MemberIds, submitted.MemberIds),
-		Building:  mergeAssemblyBuilding(base.Building, current.Building, submitted.Building),
-		RoadHubs:  pick3Way(base.RoadHubs, current.RoadHubs, submitted.RoadHubs),
+		Id:               submitted.Id,
+		Kind:             submitted.Kind,
+		Name:             pick3WayString(base.Name, current.Name, submitted.Name),
+		Transform:        pick3Way(base.Transform, current.Transform, submitted.Transform),
+		MemberIds:        mergeMemberIDs(base.MemberIds, current.MemberIds, submitted.MemberIds),
+		InteriorRevision: pick3Way(base.InteriorRevision, current.InteriorRevision, submitted.InteriorRevision),
+		Building:         mergeAssemblyBuilding(base.Building, current.Building, submitted.Building),
+		RoadHubs:         pick3Way(base.RoadHubs, current.RoadHubs, submitted.RoadHubs),
 	}
 }
 

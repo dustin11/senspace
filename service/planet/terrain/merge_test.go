@@ -17,7 +17,7 @@ func TestSnapshotHistoryRetentionAndLoadByRevision(t *testing.T) {
 	setting.Config.App.RuntimeRootPath = t.TempDir()
 	defer func() { setting.Config.App.RuntimeRootPath = origRoot }()
 
-	planetID := 10001
+	planetID := 1001
 	baseTime := time.Now().Add(-2 * time.Hour)
 	for rev := int64(1); rev <= 22; rev++ {
 		state := fmt.Sprintf(
@@ -131,7 +131,7 @@ func TestMergeTerrainStates_PreservesBothClientEditsAndServerUpgrades(t *testing
 		"addressCounters":{"nextContinentSeq":2,"nextBuildingSeq":43},
 		"platforms":[{
 			"id":"p1","kind":"platform","continentCode":"C01","continentName":"童话大陆","materialId":"grass","transform":` + tfPlat + `,
-			"theme":{"id":"fairytale","placement":{"center":[0,0],"scale":1},"groundPigment":{"pigmentTexture":"ground-storybook-pasture"},"waterwaysDataKey":"waterways"},
+			"theme":{"id":"1","placement":{"center":[0,0],"scale":1},"groundPigment":{"pigmentTexture":"ground-storybook-pasture"},"waterwaysDataKey":"waterways"},
 			"heightField":{"version":2,"enabled":true,"baseHeight":0.006,"cellSize":0.5,"samplesPerChunk":64,"heightUnit":0.005,"zeroCode":32768,"chunks":[{"x":0,"z":0,"encoding":"constant","code":32868},{"x":1,"z":0,"encoding":"constant","code":32800}]}
 		}],
 		"objects":[
@@ -199,7 +199,7 @@ func TestMergeTerrainStates_PreservesBothClientEditsAndServerUpgrades(t *testing
 	}
 	// 2. 校验平台同时保留服务端升级的 theme/continentCode/高度块(1,0) 与客户端雕刻的高度块(-1,0)。
 	p := result.Platforms[0]
-	if p.ContinentCode != "C01" || p.ContinentName != "童话大陆" || p.Theme == nil || p.Theme.Id != "fairytale" ||
+	if p.ContinentCode != "C01" || p.ContinentName != "童话大陆" || p.Theme == nil || p.Theme.Id != "1" ||
 		p.Theme.GroundPigment == nil || p.Theme.WaterwaysDataKey != "waterways" {
 		t.Fatalf("平台服务端升级属性丢失: %+v", p)
 	}
@@ -280,7 +280,7 @@ func TestMergeTerrainStates_PartialClientThemeAndCollidingBuildingCodes(t *testi
 		"addressCounters":{"nextContinentSeq":2,"nextBuildingSeq":2},
 		"platforms":[{
 			"id":"p1","kind":"platform","materialId":"grass","transform":` + tfPlat + `,
-			"theme":{"id":"fairytale","placement":{"center":[0,0],"scale":1},"groundPigment":{"pigmentTexture":"ground-storybook-pasture"},"waterwaysDataKey":"waterways"},
+			"theme":{"id":"1","placement":{"center":[0,0],"scale":1},"groundPigment":{"pigmentTexture":"ground-storybook-pasture"},"waterwaysDataKey":"waterways"},
 			"heightField":{"version":2,"enabled":false,"baseHeight":0.006,"cellSize":0.5,"samplesPerChunk":64,"heightUnit":0.005,"zeroCode":32768,"chunks":[]}
 		}],
 		"objects":[
@@ -297,12 +297,12 @@ func TestMergeTerrainStates_PartialClientThemeAndCollidingBuildingCodes(t *testi
 		"prefabs":[],"vegetationPatches":[],"vegetationCoverageLayers":[]
 	}`
 
-	// 客户端也有 fairytale 主题但缺少 v11 子字段，且离线新建了同样编号 B001 的另一栋建筑。
+	// 客户端也有 1 号大陆主题但缺少 v11 子字段，且离线新建了同样编号 B001 的另一栋建筑。
 	submittedJSON := `{
 		"addressCounters":{"nextContinentSeq":1,"nextBuildingSeq":2},
 		"platforms":[{
 			"id":"p1","kind":"platform","materialId":"grass","transform":` + tfPlat + `,
-			"theme":{"id":"fairytale","placement":{"center":[0,0],"scale":1}},
+			"theme":{"id":"1","placement":{"center":[0,0],"scale":1}},
 			"heightField":{"version":2,"enabled":false,"baseHeight":0.006,"cellSize":0.5,"samplesPerChunk":64,"heightUnit":0.005,"zeroCode":32768,"chunks":[]}
 		}],
 		"objects":[
@@ -456,7 +456,7 @@ func TestMergeTerrainStates_PreservesServerThemeRenameOverBareLegacyTheme(t *tes
 			Id: "p1", Kind: "platform", ContinentCode: "C01", ContinentName: "童话大陆", MaterialId: "grass",
 			Transform: terrainTransform{Position: []float64{0, 0, 0}, Rotation: []float64{0, 0, 0}, Scale: []float64{80, 1, 80}},
 			Theme: &terrainPlatformTheme{
-				Id:               "fairytale",
+				Id:               "1",
 				Placement:        &terrainValleyPlacement{Center: []float64{0, 0}, Scale: 1},
 				GroundPigment:    &terrainPlatformGroundPigment{PigmentTexture: "ground-storybook-pasture"},
 				WaterwaysDataKey: "waterways",
@@ -485,7 +485,7 @@ func TestMergeTerrainStates_PreservesServerThemeRenameOverBareLegacyTheme(t *tes
 
 	merged := mergeTerrainStates(base, current, submitted)
 	theme := merged.Platforms[0].Theme
-	if theme == nil || theme.Id != "fairytale" || theme.GroundPigment == nil || theme.WaterwaysDataKey != "waterways" {
+	if theme == nil || theme.Id != "1" || theme.GroundPigment == nil || theme.WaterwaysDataKey != "waterways" {
 		t.Fatalf("客户端旧草稿精简标识不应覆盖服务端升级后的完整声明式主题: %+v", theme)
 	}
 }

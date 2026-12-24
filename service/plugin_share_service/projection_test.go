@@ -8,7 +8,7 @@ import (
 
 func TestProjectJSONRemovesPrivateScopeAndRewritesRuntimeIDs(t *testing.T) {
 	raw := json.RawMessage(`{
-		"planetId":10001,
+		"planetId":1001,
 		"ownerKey":"secret",
 		"instanceId":"AudioCD-1",
 		"attachment":{"surfaceId":"planet-surface"},
@@ -18,7 +18,7 @@ func TestProjectJSONRemovesPrivateScopeAndRewritesRuntimeIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(projected, "10001") || strings.Contains(projected, "secret") {
+	if strings.Contains(projected, "1001") || strings.Contains(projected, "secret") {
 		t.Fatalf("private identifiers leaked: %s", projected)
 	}
 	if strings.Contains(projected, "/static/plugin-assets/") {

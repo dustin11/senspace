@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	terrain_domain "senspace/domain/planet/terrain"
 	"senspace/pkg/setting"
@@ -55,9 +56,9 @@ func buildTestPNG(t *testing.T, width, height int) []byte {
 
 func TestValidateGLBAsset_ValidAndSecurityBudgets(t *testing.T) {
 	validDoc := map[string]interface{}{
-		"asset": map[string]interface{}{"version": "2.0"},
+		"asset":          map[string]interface{}{"version": "2.0"},
 		"extensionsUsed": []string{"EXT_meshopt_compression"},
-		"buffers": []map[string]interface{}{{"byteLength": 36}},
+		"buffers":        []map[string]interface{}{{"byteLength": 36}},
 		"accessors": []map[string]interface{}{
 			{
 				"count": 3,
@@ -92,8 +93,8 @@ func TestValidateGLBAsset_ValidAndSecurityBudgets(t *testing.T) {
 
 	t.Run("rejects external buffer URI", func(t *testing.T) {
 		bad := map[string]interface{}{
-			"asset":   map[string]interface{}{"version": "2.0"},
-			"buffers": []map[string]interface{}{{"byteLength": 36, "uri": "https://evil.example/a.bin"}},
+			"asset":     map[string]interface{}{"version": "2.0"},
+			"buffers":   []map[string]interface{}{{"byteLength": 36, "uri": "https://evil.example/a.bin"}},
 			"accessors": []map[string]interface{}{{"count": 3, "type": "VEC3"}},
 			"meshes":    []map[string]interface{}{{"primitives": []map[string]interface{}{{"attributes": map[string]int{"POSITION": 0}}}}},
 		}
@@ -255,5 +256,36 @@ func TestResolveAssetFileAccessFromRow(t *testing.T) {
 	}
 	if _, err := os.Stat(access.FullPath); err != nil {
 		t.Fatalf("expected file on disk: %v", err)
+	}
+}
+
+func TestPruneExactAssetVersions(t *testing.T) {
+	dir := t.TempDir()
+	old := time.Now().Add(-time.Hour)
+	names := []string{"oak-r1-1234567890abcdef.glb", "oak-r2-1234567890abcdef.lod1.glb", "oak-red-r1-1234567890abcdef.glb", "oak-r1-r1-1234567890abcdef.glb", "oak-r3-1234567890abcdef.glb", "oak-r4-1234567890abcdef.normal.uastc.ktx2", "oak-readme.txt"}
+	for _, name := range names {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("test"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := pruneAssetVersions(dir, "oak", 3, map[string]bool{names[4]: true}); err != nil {
+		t.Fatal(err)
+	}
+	for i, name := range names {
+		if snapshot.Exists(filepath.Join(dir, name)) != (i >= 2) {
+			t.Fatalf("清理结果异常 %s", name)
+		}
+	}
+	if err := pruneAssetVersions(dir, "oak", 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	for i, name := range names {
+		if snapshot.Exists(filepath.Join(dir, name)) != (i == 2 || i == 3 || i == 6) {
+			t.Fatalf("删除后残留或误删 %s", name)
+		}
 	}
 }

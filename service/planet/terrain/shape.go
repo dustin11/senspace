@@ -77,16 +77,19 @@ type terrainShapeSection struct {
 
 // 形状源定义与有界高级造型描述。
 type terrainShape struct {
-	RoomID       string                 `json:"roomId,omitempty"`
-	Rooms        *terrainRoomLayout     `json:"rooms,omitempty"`
-	LOD          *terrainShapeLOD       `json:"lod,omitempty"`
-	Rig          *terrainShapeRig       `json:"rig,omitempty"`
-	Recipe       *terrainShapeRecipe    `json:"recipe,omitempty"`
-	ImportSource *terrainShapeImport    `json:"importSource,omitempty"`
-	Modifiers    []terrainShapeModifier `json:"modifiers,omitempty"`
-	Version      int                    `json:"version"`
-	Name         string                 `json:"name,omitempty"`
-	Parameters   map[string]float64     `json:"parameters"`
+	// 指针区分无好运匣与已暂停的空奖池，每件奖品单独按万分之一判定。
+	Starbell       *map[string]int        `json:"starbell,omitempty"`
+	StarbellPrices map[string]int         `json:"starbellPrices,omitempty"`
+	RoomID         string                 `json:"roomId,omitempty"`
+	Rooms          *terrainRoomLayout     `json:"rooms,omitempty"`
+	LOD            *terrainShapeLOD       `json:"lod,omitempty"`
+	Rig            *terrainShapeRig       `json:"rig,omitempty"`
+	Recipe         *terrainShapeRecipe    `json:"recipe,omitempty"`
+	ImportSource   *terrainShapeImport    `json:"importSource,omitempty"`
+	Modifiers      []terrainShapeModifier `json:"modifiers,omitempty"`
+	Version        int                    `json:"version"`
+	Name           string                 `json:"name,omitempty"`
+	Parameters     map[string]float64     `json:"parameters"`
 	// 棱台保持棱面或采用圆滑采样。
 	Sampling string                `json:"sampling,omitempty"`
 	Profile  [][]float64           `json:"profile,omitempty"`
@@ -208,6 +211,27 @@ func validateTerrainShapeDepth(id string, shape *terrainShape, depth int, budget
 		extrudeFace := id == "shape-extrude" && (zFace || *face == "edge")
 		if !boxFace && !extrudeFace {
 			return bizerr.Parameter("内墙面方向无效")
+		}
+	}
+	if shape.Starbell != nil || shape.StarbellPrices != nil {
+		if id != "shape-box" || depth != 0 || shape.Starbell == nil {
+			return bizerr.Parameter("只有独立柜身可配置好运匣")
+		}
+		validPrize := func(id string) bool {
+			return id == "FishTank" || id == "Jeep" || id == "ClassicalLamp"
+		}
+		for prize, weight := range *shape.Starbell {
+			if !validPrize(prize) {
+				return bizerr.Parameter("好运匣奖项无效")
+			}
+			if weight <= 0 || weight > 10000 {
+				return bizerr.Parameter("好运匣中奖概率无效")
+			}
+		}
+		for prize, price := range shape.StarbellPrices {
+			if !validPrize(prize) || price < 0 || price > 999999 {
+				return bizerr.Parameter("好运匣参考价无效")
+			}
 		}
 	}
 	if grid := shape.UVOcclusion; grid != nil {

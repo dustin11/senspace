@@ -9,9 +9,9 @@ import (
 )
 
 var (
-	validTerrainThemeID         = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
-	validTerrainThemeParamKey   = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,47}$`)
-	validTerrainThemeAssetKey   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$`)
+	validTerrainThemeID       = regexp.MustCompile(`^([a-z][a-z0-9-]{0,63}|[1-9][0-9]{0,18})$`)
+	validTerrainThemeParamKey = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,47}$`)
+	validTerrainThemeAssetKey = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$`)
 )
 
 const (
@@ -171,7 +171,7 @@ func validateTerrainPlatformTheme(theme *terrainPlatformTheme) error {
 	if theme == nil {
 		return nil
 	}
-	if !validTerrainThemeID.MatchString(theme.Id) {
+	if !validTerrainThemeID.MatchString(theme.Id) || theme.Id == "1000" {
 		return bizerr.Parameter("地形平台主题标识无效")
 	}
 	if p := theme.Placement; p != nil {

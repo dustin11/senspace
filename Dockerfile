@@ -24,7 +24,8 @@ RUN go mod download
 
 COPY senspace/ .
 COPY --from=terrain-catalog /workspace/senspace/service/planet/terrain/plant_catalog.json service/planet/terrain/plant_catalog.json
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /out/senspace main.go
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /out/senspace main.go \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /out/publish-official-continent ./cmd/publish_official_continent
 
 FROM ${DOCKER_CLI_IMAGE} AS dockercli
 
@@ -53,6 +54,7 @@ RUN apk add --no-cache ca-certificates tzdata libstdc++ gcompat
 WORKDIR /app
 
 COPY --from=builder /out/senspace /app/senspace
+COPY --from=builder /out/publish-official-continent /app/publish-official-continent
 COPY --from=builder /src/asset /app/asset
 COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=terrain-tools /opt/terrain-tools /opt/terrain-tools

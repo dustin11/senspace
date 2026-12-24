@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"senspace/pkg/bizerr"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -42,19 +44,31 @@ const (
 
 var terrainAssetSlugPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,47}$`)
 
-// NormalizeContinentID 规范化大陆标识（去除首尾空白并转小写）。
-func NormalizeContinentID(raw string) string {
-	return strings.ToLower(strings.TrimSpace(raw))
+var continentIDPattern = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
+
+// 只接受规范十进制字符串。1000 是官方和自增号段间的保留值。
+func IsValidContinentID(id string) bool {
+	return id != "1000" && continentIDPattern.MatchString(id)
 }
 
-// IsValidContinentID 判断大陆标识是否合法（小写字母开头，仅含小写字母/数字/连字符，最多 48 位）。
-func IsValidContinentID(id string) bool {
-	return terrainAssetSlugPattern.MatchString(NormalizeContinentID(id))
+// 在协议边界校验后再转为无符号主键，禁止别名、前导零和空白。
+func ParseContinentID(id string) (uint64, error) {
+	if !IsValidContinentID(id) {
+		return 0, bizerr.Parameter("大陆编号无效")
+	}
+	return strconv.ParseUint(id, 10, 64)
+}
+
+func optionalContinentID(id uint64) string {
+	if id == 0 {
+		return ""
+	}
+	return strconv.FormatUint(id, 10)
 }
 
 // BuildContinentAssetID 构造标准大陆私有资产标识（continent:<continentId>:(model|tex|pack|data):<slug>）。
 func BuildContinentAssetID(continentID, assetType, slug string) string {
-	cid := NormalizeContinentID(continentID)
+	cid := continentID
 	return fmt.Sprintf("%s%s:%s:%s", ContinentAssetPrefix, cid, assetType, strings.TrimSpace(slug))
 }
 
@@ -68,10 +82,10 @@ func ParseContinentAssetID(id string) (continentID, assetType, slug string, ok b
 	if len(parts) != 3 {
 		return "", "", "", false
 	}
-	cid := NormalizeContinentID(parts[0])
-	assetType = strings.TrimSpace(parts[1])
-	slug = strings.TrimSpace(parts[2])
-	if !terrainAssetSlugPattern.MatchString(cid) || !terrainAssetSlugPattern.MatchString(slug) {
+	cid := parts[0]
+	assetType = parts[1]
+	slug = parts[2]
+	if !IsValidContinentID(cid) || !terrainAssetSlugPattern.MatchString(slug) {
 		return "", "", "", false
 	}
 	switch assetType {
@@ -174,26 +188,36 @@ func lookupDynamicAssetReadyFromDB(id, kind string) bool {
 			return true
 		}
 		// 大陆私有模型支持打包在多节点 Kit 包（pack_id != ''）中：检查该大陆已就绪 Kit 包元数据是否声明了该 slug。
+		// 晋升公用的 Kit 包仍保留 owner_continent_id，不能叠加 scope='continent' 过滤。
 		if kind == AssetKindModel {
 			if cid, assetType, slug, ok := ParseContinentAssetID(normalized); ok && assetType == "model" {
-				var packs []terrain_domain.Asset
-				if perr := domain.Db.
-					Select("meta_json").
-					Where("scope = ? AND owner_continent_id = ? AND kind = ? AND pack_id <> '' AND status = ?",
-						AssetScopeContinent, cid, AssetKindModel, AssetStatusReady).
-					Find(&packs).Error; perr == nil {
-					for _, p := range packs {
-						if packMetaContainsItem(p.MetaJson, slug) {
-							return true
+				if ownerID, perr := ParseContinentID(cid); perr == nil {
+					var packs []terrain_domain.Asset
+					if perr := domain.Db.
+						Select("meta_json").
+						Where("owner_continent_id = ? AND kind = ? AND pack_id <> '' AND status = ?",
+							ownerID, AssetKindModel, AssetStatusReady).
+						Find(&packs).Error; perr == nil {
+						for _, p := range packs {
+							if packMetaContainsItem(p.MetaJson, slug) {
+								return true
+							}
 						}
 					}
 				}
 			}
 		}
 	}
-	// 兼容离线/官方导出至磁盘目录的大陆清单（如 fairytale/manifest.json），允许规范 continent:<id>:* ID 直接通过校验。
+	// 兼容离线/官方导出至磁盘目录的大陆清单（如 1/manifest.json），允许规范 continent:<id>:* ID 直接通过校验。
 	if cid, assetType, slug, ok := ParseContinentAssetID(normalized); ok {
-		if diskManifest, derr := readDiskContinentManifest(cid); derr == nil && diskManifest != nil {
+		id, err := ParseContinentID(cid)
+		if err != nil {
+			return false
+		}
+		if _, err := lookupContinent(id); err != nil {
+			return false
+		}
+		if diskManifest, derr := readDiskContinentManifest(id); derr == nil && diskManifest != nil {
 			switch {
 			case kind == AssetKindModel && assetType == "model":
 				if _, exists := diskManifest.Models[slug]; exists {

@@ -11,9 +11,11 @@ import (
 	"senspace/pkg/e"
 	"senspace/pkg/i18n"
 	"senspace/pkg/logging"
+	planet_service "senspace/service/planet/planet"
 	"strings"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/spruceid/siwe-go"
 	"gorm.io/gorm"
 )
@@ -25,7 +27,19 @@ var (
 	// 事务回滚后统一映射为对外 401，避免泄露令牌或用户存在性。
 	errInvalidRefreshToken = errors.New("invalid refresh token")
 	errRefreshUserNotFound = errors.New("refresh token user not found")
+	errDuplicateUserAddr   = errors.New("duplicate user address")
 )
+
+func isMySQLDuplicateKeyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return true
+	}
+	var mysqlErr *mysql.MySQLError
+	return errors.As(err, &mysqlErr) && mysqlErr.Number == 1062
+}
 
 // GenerateNonce 生成并保存 Nonce 到 MySQL
 func GenerateNonce(address string) string {
@@ -56,13 +70,8 @@ func VerifyAndLogin(messageStr, signature, clientIp, userAgent, lang string) (st
 	nonceRecord.MarkUsed()
 
 	// 5. 获取用户
-	user := sys.User{Addr: address}.GetByAddr()
-	// 自动注册用户
-	if user.Id == 0 {
-		user = (&sys.User{}).Init(address)
-		user.Add()
-		logging.Info("SIWE auto registered user id=", user.Id, " address=", address)
-	}
+	user, err := ensureLoginUser(address)
+	bizerr.PanicHTTP(err)
 
 	// 6. 生成 Access Token (JWT)
 	accessToken, err := security.GenerateToken(user.ToJwtUser())
@@ -72,6 +81,36 @@ func VerifyAndLogin(messageStr, signature, clientIp, userAgent, lang string) (st
 	refreshTokenRaw := createRefreshToken(address, clientIp, userAgent)
 
 	return accessToken, refreshTokenRaw, user
+}
+
+// 用户注册、星球发号和冗余字段同步在同一事务完成，提交后才能签发令牌。
+// 并发首次登录命中 addr 唯一索引冲突时，开启新事务重查（避免 Repeatable Read 快照看不到刚提交行）。
+func ensureLoginUser(address string) (*sys.User, error) {
+	normalized := strings.ToLower(strings.TrimSpace(address))
+	for attempt := 0; attempt < 3; attempt++ {
+		var user sys.User
+		err := domain.Db.Transaction(func(tx *gorm.DB) error {
+			err := tx.Where("addr = ?", normalized).Take(&user).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				user.Init(normalized)
+				if err := tx.Create(&user).Error; err != nil {
+					if isMySQLDuplicateKeyError(err) {
+						return errDuplicateUserAddr
+					}
+					return err
+				}
+			} else if err != nil {
+				return err
+			}
+			_, err = planet_service.EnsureUserPlanet(tx, &user)
+			return err
+		})
+		if errors.Is(err, errDuplicateUserAddr) {
+			continue
+		}
+		return &user, err
+	}
+	return nil, bizerr.Conflict("用户注册并发冲突，请稍后重试")
 }
 
 // RefreshToken 在事务内轮换访问令牌和刷新令牌。

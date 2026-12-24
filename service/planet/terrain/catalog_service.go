@@ -15,29 +15,29 @@ const aiTerrainCatalogSchemaVersion = 1
 
 // AITerrainLimits 返回 AI 生成地形、模型与贴图必须严格遵守的服务端硬预算上限。
 type AITerrainLimits struct {
-	MaxStateBytes             int     `json:"maxStateBytes"`
-	MaxPlatforms              int     `json:"maxPlatforms"`
+	MaxStateBytes           int     `json:"maxStateBytes"`
+	MaxPlatforms            int     `json:"maxPlatforms"`
 	MaxTotalHeightChunks    int     `json:"maxTotalHeightChunks"`
 	MaxObjects              int     `json:"maxObjects"`
 	MaxObjectsPerPlatform   int     `json:"maxObjectsPerPlatform"`
 	MaxObjectsPerRoom       int     `json:"maxObjectsPerRoom"`
 	MaxTotalObjects         int     `json:"maxTotalObjects"`
 	MaxAssemblies           int     `json:"maxAssemblies"`
-	MaxAssemblyMembers        int     `json:"maxAssemblyMembers"`
-	MaxPrefabs                int     `json:"maxPrefabs"`
-	MaxPrefabParts            int     `json:"maxPrefabParts"`
-	MaxVegetationPatches      int     `json:"maxVegetationPatches"`
-	MaxVegetationInstances    int     `json:"maxVegetationInstances"`
-	MaxModelAssetBytes        int     `json:"maxModelAssetBytes"`
-	MaxModelTriangles         int     `json:"maxModelTriangles"`
-	MaxModelVertices          int     `json:"maxModelVertices"`
-	MaxModelExtentMeters      float64 `json:"maxModelExtentMeters"`
-	MaxTextureAssetBytes      int     `json:"maxTextureAssetBytes"`
-	MinTextureDimension       int     `json:"minTextureDimension"`
-	MaxTextureDimension       int     `json:"maxTextureDimension"`
-	MaxDataAssetBytes         int     `json:"maxDataAssetBytes"`
-	MaxAssetMetaBytes         int     `json:"maxAssetMetaBytes"`
-	DecimationThresholdTris   int     `json:"decimationThresholdTriangles"`
+	MaxAssemblyMembers      int     `json:"maxAssemblyMembers"`
+	MaxPrefabs              int     `json:"maxPrefabs"`
+	MaxPrefabParts          int     `json:"maxPrefabParts"`
+	MaxVegetationPatches    int     `json:"maxVegetationPatches"`
+	MaxVegetationInstances  int     `json:"maxVegetationInstances"`
+	MaxModelAssetBytes      int     `json:"maxModelAssetBytes"`
+	MaxModelTriangles       int     `json:"maxModelTriangles"`
+	MaxModelVertices        int     `json:"maxModelVertices"`
+	MaxModelExtentMeters    float64 `json:"maxModelExtentMeters"`
+	MaxTextureAssetBytes    int     `json:"maxTextureAssetBytes"`
+	MinTextureDimension     int     `json:"minTextureDimension"`
+	MaxTextureDimension     int     `json:"maxTextureDimension"`
+	MaxDataAssetBytes       int     `json:"maxDataAssetBytes"`
+	MaxAssetMetaBytes       int     `json:"maxAssetMetaBytes"`
+	DecimationThresholdTris int     `json:"decimationThresholdTriangles"`
 }
 
 // AICatalogAssetSummary 为面向 AI 提示词上下文裁剪后的紧凑动态资产摘要（降低 token 消耗）。
@@ -98,9 +98,9 @@ var coreReusableRocks = []string{
 // GetAITerrainCatalog 面向 AI 生成工作流返回精简、权威的公用资产复用目录与指定大陆私有清单。
 // 默认自动排除童话大陆专属（storybook-*）预设与材质，确保新大陆与官方大陆资产彻底隔离。
 func GetAITerrainCatalog(rawContinentID string, callerUserID uint64) (*AITerrainCatalogResponse, error) {
-	cid := NormalizeContinentID(rawContinentID)
+	cid := rawContinentID
 	if cid != "" && !IsValidContinentID(cid) {
-		return nil, bizerr.Parameter("大陆标识无效（须以小写字母开头，仅支持小写字母、数字和 -，最多 48 位）")
+		return nil, bizerr.Parameter("大陆编号须为有效的纯数字编号")
 	}
 
 	parametricShapes := make([]string, 0, 16)
@@ -111,7 +111,10 @@ func GetAITerrainCatalog(rawContinentID string, callerUserID uint64) (*AITerrain
 	}
 	sort.Strings(parametricShapes)
 
-	claimedLegacyIDs := ListContinentClaimedLegacyIDs()
+	claimedLegacyIDs, err := ListContinentClaimedLegacyIDs()
+	if err != nil {
+		return nil, err
+	}
 
 	builtinPlants := make([]string, 0, len(terrainPlantPresetIds))
 	for id := range terrainPlantPresetIds {
@@ -184,11 +187,11 @@ func GetAITerrainCatalog(rawContinentID string, callerUserID uint64) (*AITerrain
 
 	var continentPrivate *ContinentAssetManifest
 	if cid != "" {
-		if manifest, _, err := GetContinentManifest(cid, callerUserID); err == nil && manifest != nil {
-			continentPrivate = manifest
-		} else if err != nil && !bizerr.IsKind(err, bizerr.KindNotFound) {
+		manifest, _, err := GetContinentManifest(cid, callerUserID)
+		if err != nil {
 			return nil, err
 		}
+		continentPrivate = manifest
 	}
 
 	return &AITerrainCatalogResponse{
@@ -204,6 +207,7 @@ func GetAITerrainCatalog(rawContinentID string, callerUserID uint64) (*AITerrain
 		NamingConventions: map[string]string{
 			"sharedModel":      DynamicModelPresetPrefix + "<slug>",
 			"sharedTexture":    DynamicTextureMaterialPrefix + "<slug>",
+			"continentExample": "continent:1001:model:oasis-arch",
 			"continentModel":   "continent:<continentId>:model:<slug>",
 			"continentTexture": "continent:<continentId>:tex:<slug>",
 			"continentPack":    "continent:<continentId>:pack:<slug>",
@@ -234,15 +238,15 @@ func GetAITerrainCatalog(rawContinentID string, callerUserID uint64) (*AITerrain
 			MaxAssetMetaBytes:       MaxTerrainAssetMetaBytes,
 			DecimationThresholdTris: minTrianglesForDecimation,
 		},
-		Primitives:            append([]string(nil), coreReusablePrimitives...),
-		ParametricShapes:      parametricShapes,
-		BuiltinMaterials:      builtinMaterials,
-		BuiltinRocks:          append([]string(nil), coreReusableRocks...),
-		BuiltinPlants:         builtinPlants,
-		BuiltinFences:         builtinFences,
-		BuiltinCoverageLayers: builtinCoverageLayers,
-		SharedDynamicModels:   sharedModels,
-		SharedDynamicTextures: sharedTextures,
+		Primitives:             append([]string(nil), coreReusablePrimitives...),
+		ParametricShapes:       parametricShapes,
+		BuiltinMaterials:       builtinMaterials,
+		BuiltinRocks:           append([]string(nil), coreReusableRocks...),
+		BuiltinPlants:          builtinPlants,
+		BuiltinFences:          builtinFences,
+		BuiltinCoverageLayers:  builtinCoverageLayers,
+		SharedDynamicModels:    sharedModels,
+		SharedDynamicTextures:  sharedTextures,
 		ContinentPrivateAssets: continentPrivate,
 		DeclarativeCapabilities: map[string]any{
 			"zeroCodeContinent": true,
@@ -263,6 +267,7 @@ func GetAITerrainCatalog(rawContinentID string, callerUserID uint64) (*AITerrain
 				"tunnels":      true,
 			},
 			"assetPipeline": map[string]any{
+				"registerEndpoint":    "POST /api/v1/terrain-continents",
 				"uploadEndpoint":      "POST /api/v1/terrain-assets",
 				"manifestEndpoint":    "GET /api/v1/terrain-continents/:id/manifest",
 				"autoModelLods":       []string{"lod0_meshopt", "lod1_40pct", "lod2_18pct"},

@@ -14,6 +14,19 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// Session 在刷新 Cookie 的路径内探测登录状态。匿名访客不触发刷新，失效的访问凭据仍由客户端按原流程续期。
+func Session(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	user, ok := c.Get("user")
+	if !ok {
+		if refresh, err := c.Cookie(consts.REFRESH_TOKEN); err == nil && refresh != "" {
+			c.AbortWithStatus(http.StatusUnauthorized)
+			return
+		}
+	}
+	app.Response(c, e.SuccessData(user))
+}
+
 // @Summary 获取登录 Nonce
 // @Tags 认证
 // @Param		addr			path		string	true	"用户addr"

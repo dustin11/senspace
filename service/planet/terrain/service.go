@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,10 +21,10 @@ import (
 	"senspace/domain"
 	address_domain "senspace/domain/planet/address"
 	terrain_domain "senspace/domain/planet/terrain"
-	"senspace/domain/sys"
 	"senspace/pkg/app/security"
 	"senspace/pkg/bizerr"
 	address_service "senspace/service/planet/address"
+	planet_service "senspace/service/planet/planet"
 	road_service "senspace/service/planet/road"
 
 	"gorm.io/gorm"
@@ -205,6 +207,19 @@ type terrainObject struct {
 	RoadHub *terrainRoadHub `json:"roadHub,omitempty"`
 }
 
+// 室内升级只记录安装来源和原配陈设指纹，不把用户调整后的构件当作原配。
+type terrainInteriorRevision struct {
+	// 安装时的大陆建筑包版本。
+	BundleHash string `json:"bundleHash"`
+	// 原配陈设及其相对安装位的指纹。
+	FixtureHash string `json:"fixtureHash"`
+}
+
+var (
+	validInteriorBundleHash  = regexp.MustCompile(`^[0-9a-fA-F]{8,64}$`)
+	validInteriorFixtureHash = regexp.MustCompile(`^[0-9a-f]{32}$`)
+)
+
 // terrainAssembly 保存一组物件的稳定编辑关系。
 type terrainAssembly struct {
 	Id        string               `json:"id"`
@@ -214,6 +229,8 @@ type terrainAssembly struct {
 	MemberIds []string             `json:"memberIds"`
 	Building  *terrainBuildingMeta `json:"building,omitempty"`
 	RoadHubs  []terrainRoadHub     `json:"roadHubs,omitempty"`
+	// 旧档和没有自动更新陈设的组合不带此字段。
+	InteriorRevision *terrainInteriorRevision `json:"interiorRevision,omitempty"`
 }
 
 // terrainPrefabPart 保存相对预制体枢轴的一个部件。
@@ -382,7 +399,7 @@ func GetPublished(planetId int) (*DocumentResponse, error) {
 		response := mapDocument(document)
 		if response.SchemaVersion == document.SchemaVersion &&
 			string(response.State) == document.StateJson {
-			return terrainResponseWithObjects(response)
+			return ResponseWithObjects(response)
 		}
 		result := domain.Db.Model(&terrain_domain.Document{}).
 			Where("planet_id = ? AND revision = ? AND content_hash = ?", planetId, document.Revision, document.ContentHash).
@@ -395,26 +412,10 @@ func GetPublished(planetId int) (*DocumentResponse, error) {
 			return nil, fmt.Errorf("clean automatic terrain data: %w", result.Error)
 		}
 		if result.RowsAffected != 0 {
-			return terrainResponseWithObjects(response)
+			return ResponseWithObjects(response)
 		}
 	}
 	return nil, fmt.Errorf("load terrain document: concurrent update retry limit exceeded")
-}
-
-// validateTerrainOwner 使用数据库中的真实星球归属验证发布权限。
-func validateTerrainOwner(db *gorm.DB, planetId int, userId uint64) error {
-	var databaseUser sys.User
-	if err := db.Select("id", "planet_id").First(&databaseUser, userId).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return bizerr.Unauthorized()
-		}
-		return err
-	}
-	// 权限以数据库中的 sys_user.planet_id 为准，不能只信任 JWT 快照。
-	if databaseUser.PlanetId != planetId {
-		return bizerr.Forbidden("只有星球主人可以保存地形")
-	}
-	return nil
 }
 
 // 校验星球真实归属并以乐观锁保存地形；若提交修订落后于服务端且磁盘存在对应历史快照，自动完成三方合并后发布。
@@ -442,7 +443,7 @@ func SavePublished(
 		return nil, fmt.Errorf("planet terrain db not initialized")
 	}
 	// 先校验星球归属再执行解压与全量结构校验，避免非主人账号消耗服务端资源。
-	if err := validateTerrainOwner(domain.Db, planetId, user.Id); err != nil {
+	if err := planet_service.AssertOwner(domain.Db, planetId, user.Id); err != nil {
 		return nil, err
 	}
 	// 严格校验客户端原始 JSON 结构（含未知字段位置提示），确保畸形请求在合并前即刻失败。
@@ -514,18 +515,41 @@ func SavePublished(
 		if err != nil {
 			return nil, err
 		}
-		spatialEntries, err := extractTerrainSpatialAddresses(normalizedState)
+		spatialEntries, err := ExtractSpatialAddresses(normalizedState)
 		if err != nil {
 			return nil, fmt.Errorf("extract terrain spatial addresses: %w", err)
 		}
 		referencedAssetIDs := ExtractReferencedAssetIDsFromTerrainJSON(normalizedState)
-		if err := ValidateReferencedAssetsWritableByUser(referencedAssetIDs, user.Id, false); err != nil {
-			return nil, err
-		}
-
 		txErr := domain.Db.Transaction(func(tx *gorm.DB) error {
-			if err := validateTerrainOwner(tx, planetId, user.Id); err != nil {
+			if err := planet_service.AssertOwner(tx, planetId, user.Id); err != nil {
 				return err
+			}
+
+			if err := validateAssetReferences(tx, referencedAssetIDs, user.Id, false, strconv.Itoa(planetId), true); err != nil {
+				return err
+			}
+			themeContinentSet := map[uint64]struct{}{}
+			for _, platform := range candidate.Platforms {
+				if platform.Theme == nil || !IsValidContinentID(platform.Theme.Id) {
+					continue
+				}
+				id, err := ParseContinentID(platform.Theme.Id)
+				if err != nil {
+					return err
+				}
+				themeContinentSet[id] = struct{}{}
+			}
+			if len(themeContinentSet) > 0 {
+				themeContinentIDs := make([]uint64, 0, len(themeContinentSet))
+				for id := range themeContinentSet {
+					themeContinentIDs = append(themeContinentIDs, id)
+				}
+				slices.Sort(themeContinentIDs)
+				for _, id := range themeContinentIDs {
+					if err := checkContinentReference(tx, id, user.Id, false, strconv.Itoa(planetId), true); err != nil {
+						return err
+					}
+				}
 			}
 
 			var current terrain_domain.Document
@@ -626,8 +650,9 @@ func SavePublished(
 		if txErr != nil {
 			return nil, txErr
 		}
+		InvalidateContinentReferenceCache(0)
 		EnqueueDelayedAssetGC(orphanAssetIDs, DefaultContinentAssetGCGrace)
-		response, err := terrainResponseWithObjects(mapDocument(saved))
+		response, err := ResponseWithObjects(mapDocument(saved))
 		if err != nil {
 			return nil, err
 		}
@@ -902,6 +927,10 @@ func validateDecodedTerrainState(envelope *terrainState, packed bool) (json.RawM
 		}
 		if !validTerrainTransform(assembly.Transform) {
 			return nil, bizerr.Parameter("地形组合体变换无效")
+		}
+		if version := assembly.InteriorRevision; version != nil &&
+			(!validInteriorBundleHash.MatchString(version.BundleHash) || !validInteriorFixtureHash.MatchString(version.FixtureHash)) {
+			return nil, bizerr.Parameter("地形组合体室内版本无效")
 		}
 		if len(assembly.MemberIds) < 2 || len(assembly.MemberIds) > maxAssemblyMembers {
 			return nil, bizerr.Parameter("地形组合体成员数量无效")

@@ -6,6 +6,72 @@ import (
 	"testing"
 )
 
+// 好运匣只接受内置奖项。保留空奖池以及百分之一精度的概率。
+func TestStarbellPool(t *testing.T) {
+	shape := &terrainShape{Version: 1, Parameters: map[string]float64{"width": 1, "height": 1, "depth": 1, "bevel": 0, "smooth": 1},
+		Style: terrainShapeStyle{Color: "#ffffff", Emissive: "#000000", Opacity: 1, Roughness: .4}}
+	for _, pool := range []map[string]int{{}, {"Jeep": 1, "ClassicalLamp": 9998, "FishTank": 1}, {"Jeep": 10000, "FishTank": 10000}} {
+		if pool["Jeep"] == 10000 {
+			shape.StarbellPrices = map[string]int{"Jeep": 0, "FishTank": 999999}
+		}
+		shape.Starbell = &pool
+		if err := validateTerrainShape("shape-box", shape); err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(shape)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := `{"platforms":[],"objects":[{"id":"clock-bell","kind":"object","presetId":"shape-box","variantSeed":0,"transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1.04,1.28,0.6]},"shape":` + string(data) + `}]}`
+		saved, err := validateState(json.RawMessage(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(saved), `"starbell":`) {
+			t.Fatal("地形存档丢失好运匣配置")
+		}
+		var doc struct {
+			Objects []struct {
+				Shape terrainShape `json:"shape"`
+			} `json:"objects"`
+		}
+		if err = json.Unmarshal(saved, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if len(doc.Objects) != 1 {
+			t.Fatal("好运匣未保存")
+		}
+		restored := doc.Objects[0].Shape
+		if shape.StarbellPrices != nil {
+			if n, ok := restored.StarbellPrices["Jeep"]; !ok || n != 0 || restored.StarbellPrices["FishTank"] != 999999 {
+				t.Fatal("参考价未正确保存")
+			}
+		}
+		if restored.Starbell == nil || (*restored.Starbell)["Jeep"] != pool["Jeep"] {
+			t.Fatal("好运匣配置丢失")
+		}
+	}
+	shape.Starbell = nil
+	if validateTerrainShape("shape-box", shape) == nil {
+		t.Fatal("普通木柜不可配置参考价")
+	}
+	pool := map[string]int{"Jeep": 1}
+	shape.Starbell = &pool
+	for _, prices := range []map[string]int{{"Jeep": -1}, {"Jeep": 1000000}, {"unknown": 1}} {
+		shape.StarbellPrices = prices
+		if validateTerrainShape("shape-box", shape) == nil {
+			t.Fatalf("错误地接受了参考价 %v", prices)
+		}
+	}
+	shape.StarbellPrices = nil
+	for _, pool := range []map[string]int{{"Jeep": 10001}, {"Jeep": -1}, {"unknown": 1}} {
+		shape.Starbell = &pool
+		if validateTerrainShape("shape-box", shape) == nil {
+			t.Fatalf("错误地接受了奖池 %v", pool)
+		}
+	}
+}
+
 // 棱脊扩展兼容平面挤出，并拒绝会产生翻面或交叠的参数组合。
 func TestRidgedExtrusion(t *testing.T) {
 	shape := &terrainShape{Version: 1, Parameters: map[string]float64{"depth": .1, "bevel": 0},

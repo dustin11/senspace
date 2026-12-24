@@ -6,6 +6,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -43,9 +44,9 @@ func TestTerrainAssetAPI_PublicFileAccelAndAuthenticatedUpload(t *testing.T) {
 
 	listTerrainAssets = func(query terrain_service.AssetListQuery) (*terrain_service.AssetListResponse, error) {
 		return &terrain_service.AssetListResponse{
-			Version: 1,
-			Total:   1,
-			Page:    1,
+			Version:  1,
+			Total:    1,
+			Page:     1,
 			PageSize: 24,
 			Assets: []terrain_service.AssetResponse{{
 				Id:          "dyn-model:desert-tent",
@@ -68,13 +69,14 @@ func TestTerrainAssetAPI_PublicFileAccelAndAuthenticatedUpload(t *testing.T) {
 	}
 	resolveTerrainAssetFile = func(id, requestedVersion, lod, format string) (*terrain_service.AssetFileAccess, error) {
 		return &terrain_service.AssetFileAccess{
-			AssetId:      id,
-			ContentHash:  "hash1234",
-			MimeType:     "model/gltf-binary",
-			ETag:         `"terrain-asset-dyn-model:desert-tent-r1-hash1234"`,
-			CacheControl: "public, max-age=31536000, immutable",
-			RelURLPath:   "model/desert-tent/desert-tent-r1-hash1234.glb",
-			FullPath:     filePath,
+			AssetId:        id,
+			ContentHash:    "hash1234",
+			MimeType:       "model/gltf-binary",
+			ETag:           `"terrain-asset-dyn-model:desert-tent-r1-hash1234"`,
+			CacheControl:   "public, max-age=31536000, immutable",
+			InternalPrefix: "/_internal/terrain-assets/",
+			RelURLPath:     "model/desert-tent/desert-tent-r1-hash1234.glb",
+			FullPath:       filePath,
 		}, nil
 	}
 	var uploadedReq terrain_service.SaveAssetRequest
@@ -170,19 +172,20 @@ func TestTerrainContinentAPI_ManifestAndAccelFile(t *testing.T) {
 	getContinentManifest = func(continentID string, callerUserID uint64) (*terrain_service.ContinentAssetManifest, string, error) {
 		return &terrain_service.ContinentAssetManifest{
 			SchemaVersion: 1,
-			ContinentId:   "fairytale",
+			ContinentId:   "1",
 			Name:          "童话大陆",
 			Origin:        terrain_service.AssetOriginOfficial,
 			Revision:      1,
-		}, `"continent-manifest-fairytale-r1-abc"`, nil
+		}, `"continent-manifest-1-r1-abc"`, nil
 	}
 	resolveContinentFile = func(continentID, relPath, requestedVersion string, callerUserID uint64) (*terrain_service.AssetFileAccess, error) {
 		return &terrain_service.AssetFileAccess{
-			AssetId:      "fairytale:" + relPath,
-			MimeType:     "model/gltf-binary",
-			ETag:         `"continent-file-fairytale-v1"`,
-			CacheControl: "public, max-age=31536000, immutable",
-			RelURLPath:   "continents/fairytale/" + relPath,
+			AssetId:        "1:" + relPath,
+			MimeType:       "model/gltf-binary",
+			ETag:           `"continent-file-1-v1"`,
+			CacheControl:   "public, max-age=31536000, immutable",
+			InternalPrefix: "/_internal/terrain-continents/",
+			RelURLPath:     "1/" + relPath,
 		}, nil
 	}
 
@@ -190,25 +193,25 @@ func TestTerrainContinentAPI_ManifestAndAccelFile(t *testing.T) {
 	router.GET("/api/v1/terrain-continents/:id/manifest", GetContinentManifest)
 	router.GET("/api/v1/terrain-continents/:id/files/*filepath", GetContinentFile)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/terrain-continents/fairytale/manifest", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/terrain-continents/1/manifest", nil)
 	req.Header.Set("Accept", "application/json")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for manifest, got %d", rec.Code)
 	}
-	if rec.Header().Get("ETag") != `"continent-manifest-fairytale-r1-abc"` {
+	if rec.Header().Get("ETag") != `"continent-manifest-1-r1-abc"` {
 		t.Fatalf("unexpected manifest ETag: %q", rec.Header().Get("ETag"))
 	}
 
-	fileReq := httptest.NewRequest(http.MethodGet, "/api/v1/terrain-continents/fairytale/files/models/fairytale-clock-kit.glb?v=h0", nil)
+	fileReq := httptest.NewRequest(http.MethodGet, "/api/v1/terrain-continents/1/files/models/fairytale-clock-kit.glb?v=h0", nil)
 	fileReq.Header.Set(snapshot.AccelHeader, "1")
 	fileRec := httptest.NewRecorder()
 	router.ServeHTTP(fileRec, fileReq)
 	if fileRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for continent file, got %d", fileRec.Code)
 	}
-	wantAccel := "/_internal/terrain-assets/continents/fairytale/models/fairytale-clock-kit.glb"
+	wantAccel := "/_internal/terrain-continents/1/models/fairytale-clock-kit.glb"
 	if got := fileRec.Header().Get("X-Accel-Redirect"); got != wantAccel {
 		t.Fatalf("expected X-Accel-Redirect %q, got %q", wantAccel, got)
 	}
@@ -237,9 +240,9 @@ func TestTerrainAssetAPI_AICatalogAndNormalUpload(t *testing.T) {
 	saveTerrainAsset = func(req terrain_service.SaveAssetRequest, user *security.JwtUser) (*terrain_service.AssetResponse, error) {
 		uploaded = req
 		return &terrain_service.AssetResponse{
-			Id:               "continent:desert-ai:tex:sandstone",
+			Id:               "continent:1002:tex:sandstone",
 			Scope:            terrain_service.AssetScopeContinent,
-			OwnerContinentId: "desert-ai",
+			OwnerContinentId: "1002",
 			Kind:             terrain_service.AssetKindTexture,
 			NormalFormat:     "png",
 			RoughnessStorage: req.RoughnessStorage,
@@ -255,19 +258,19 @@ func TestTerrainAssetAPI_AICatalogAndNormalUpload(t *testing.T) {
 		})
 	})
 
-	catReq := httptest.NewRequest(http.MethodGet, "/api/v1/terrain-assets/catalog?continentId=desert-ai", nil)
+	catReq := httptest.NewRequest(http.MethodGet, "/api/v1/terrain-assets/catalog?continentId=1002", nil)
 	catReq.Header.Set("Accept", "application/json")
 	catRec := httptest.NewRecorder()
 	router.ServeHTTP(catRec, catReq)
-	if catRec.Code != http.StatusOK || gotCatalogContinent != "desert-ai" {
-		t.Fatalf("expected catalog 200 for desert-ai, got %d (%q)", catRec.Code, gotCatalogContinent)
+	if catRec.Code != http.StatusOK || gotCatalogContinent != "1002" {
+		t.Fatalf("expected catalog 200 for 1002, got %d (%q)", catRec.Code, gotCatalogContinent)
 	}
 
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 	_ = mw.WriteField("id", "sandstone")
 	_ = mw.WriteField("scope", "continent")
-	_ = mw.WriteField("ownerContinentId", "desert-ai")
+	_ = mw.WriteField("ownerContinentId", "1002")
 	_ = mw.WriteField("kind", "texture")
 	_ = mw.WriteField("name", "AI 砂岩")
 	_ = mw.WriteField("roughnessStorage", "separate")
@@ -288,5 +291,91 @@ func TestTerrainAssetAPI_AICatalogAndNormalUpload(t *testing.T) {
 	}
 	if string(uploaded.NormalRawBytes) != "fake-normal" || uploaded.RoughnessStorage != "separate" || uploaded.MetaJson != `{"tags":["desert","rock"]}` {
 		t.Fatalf("unexpected PBR upload fields: %+v", uploaded)
+	}
+}
+
+func TestTerrainAssetAPI_PrivateCacheHeadersAndHeadSupport(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	origList := listTerrainAssets
+	origGet := getTerrainAsset
+	origGetCaller := getTerrainAssetForCaller
+	origCatalog := getTerrainAssetCatalog
+	origResolveContinent := resolveContinentFile
+	defer func() {
+		listTerrainAssets = origList
+		getTerrainAsset = origGet
+		getTerrainAssetForCaller = origGetCaller
+		getTerrainAssetCatalog = origCatalog
+		resolveContinentFile = origResolveContinent
+	}()
+
+	tmpDir := t.TempDir()
+	glbPath := filepath.Join(tmpDir, "clock.glb")
+	if err := os.WriteFile(glbPath, []byte("glTF-head-test"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	listTerrainAssets = func(query terrain_service.AssetListQuery) (*terrain_service.AssetListResponse, error) {
+		return &terrain_service.AssetListResponse{Version: 1, Assets: []terrain_service.AssetResponse{}, Page: 1, PageSize: 24}, nil
+	}
+	getTerrainAsset = func(id string) (*terrain_service.AssetResponse, error) {
+		return &terrain_service.AssetResponse{Id: id, Scope: terrain_service.AssetScopeShared, Visibility: terrain_service.AssetVisibilityPublic}, nil
+	}
+	getTerrainAssetForCaller = func(id string, callerID uint64) (*terrain_service.AssetResponse, error) {
+		return &terrain_service.AssetResponse{Id: id, Scope: terrain_service.AssetScopeContinent, Visibility: terrain_service.AssetVisibilityPrivate}, nil
+	}
+	getTerrainAssetCatalog = func(continentID string, callerUserID uint64) (*terrain_service.AITerrainCatalogResponse, error) {
+		return &terrain_service.AITerrainCatalogResponse{SchemaVersion: 1}, nil
+	}
+	resolveContinentFile = func(continentID, relPath, requestedVersion string, callerUserID uint64) (*terrain_service.AssetFileAccess, error) {
+		return &terrain_service.AssetFileAccess{
+			AssetId:        continentID + ":" + relPath,
+			MimeType:       "model/gltf-binary",
+			ETag:           `"continent-file-1-abcdef1234567890"`,
+			CacheControl:   "public, max-age=300",
+			InternalPrefix: "/_internal/terrain-continents/",
+			RelURLPath:     continentID + "/" + relPath,
+			FullPath:       glbPath,
+		}, nil
+	}
+
+	router := gin.New()
+	optionalAuthSim := func(c *gin.Context) {
+		if c.GetHeader("X-Test-User") == "1" {
+			c.Set("user", &security.JwtUser{Id: 42})
+		}
+		c.Next()
+	}
+	router.GET("/api/v1/terrain-assets", optionalAuthSim, ListAssets)
+	router.GET("/api/v1/terrain-assets/catalog", optionalAuthSim, GetAssetCatalog)
+	router.GET("/api/v1/terrain-assets/:id", optionalAuthSim, GetAsset)
+	router.HEAD("/api/v1/terrain-continents/:id/files/*filepath", GetContinentFile)
+
+	// 匿名请求公共目录返回 public + Vary: Cookie；登录态一律返回 private, no-store 防缓存串号。
+	for _, path := range []string{"/api/v1/terrain-assets", "/api/v1/terrain-assets/catalog", "/api/v1/terrain-assets/dyn-model:rock"} {
+		anonReq := httptest.NewRequest(http.MethodGet, path, nil)
+		anonReq.Header.Set("Accept", "application/json")
+		anonRec := httptest.NewRecorder()
+		router.ServeHTTP(anonRec, anonReq)
+		if anonRec.Code != http.StatusOK || anonRec.Header().Get("Cache-Control") != "public, max-age=30" || anonRec.Header().Get("Vary") != "Cookie" {
+			t.Fatalf("unexpected anon cache headers for %s: code=%d cc=%q vary=%q", path, anonRec.Code, anonRec.Header().Get("Cache-Control"), anonRec.Header().Get("Vary"))
+		}
+
+		authReq := httptest.NewRequest(http.MethodGet, path, nil)
+		authReq.Header.Set("Accept", "application/json")
+		authReq.Header.Set("X-Test-User", "1")
+		authRec := httptest.NewRecorder()
+		router.ServeHTTP(authRec, authReq)
+		if authRec.Code != http.StatusOK || authRec.Header().Get("Cache-Control") != "private, no-store" {
+			t.Fatalf("unexpected authed cache headers for %s: code=%d cc=%q", path, authRec.Code, authRec.Header().Get("Cache-Control"))
+		}
+	}
+
+	// HEAD 直连兜底返回 200、Content-Length 且空响应体。
+	headReq := httptest.NewRequest(http.MethodHead, "/api/v1/terrain-continents/1/files/models/clock.glb", nil)
+	headRec := httptest.NewRecorder()
+	router.ServeHTTP(headRec, headReq)
+	if headRec.Code != http.StatusOK || headRec.Header().Get("Content-Length") != "14" || headRec.Body.Len() != 0 {
+		t.Fatalf("unexpected HEAD fallback response: code=%d len=%q body=%d", headRec.Code, headRec.Header().Get("Content-Length"), headRec.Body.Len())
 	}
 }

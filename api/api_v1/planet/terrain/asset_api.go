@@ -3,6 +3,7 @@ package terrain_api
 import (
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 
@@ -60,6 +61,7 @@ func ListAssets(c *gin.Context) {
 			}
 		}
 	}
+	callerID := optionalCallerUserID(c)
 	res, err := listTerrainAssets(terrain_service.AssetListQuery{
 		Kind:             c.Query("kind"),
 		Scope:            c.Query("scope"),
@@ -67,25 +69,36 @@ func ListAssets(c *gin.Context) {
 		Category:         c.Query("category"),
 		Keyword:          c.Query("q"),
 		Ids:              ids,
-		CallerUserID:     optionalCallerUserID(c),
+		CallerUserID:     callerID,
 		Page:             page,
 		PageSize:         pageSize,
 	})
 	if err != nil {
 		bizerr.PanicHTTP(err)
 	}
-	c.Header("Cache-Control", "public, max-age=30")
+	if callerID != 0 || strings.TrimSpace(c.Query("ownerContinentId")) != "" {
+		c.Header("Cache-Control", "private, no-store")
+	} else {
+		c.Header("Vary", "Cookie")
+		c.Header("Cache-Control", "public, max-age=30")
+	}
 	app.Response(c, e.SuccessData(res))
 }
 
 // GetAssetCatalog 返回面向 AI 场景生成工作流的权威复用资产目录、命名规范、预算限制与声明式能力描述。
 func GetAssetCatalog(c *gin.Context) {
 	continentID := c.Query("continentId")
-	res, err := getTerrainAssetCatalog(continentID, optionalCallerUserID(c))
+	callerID := optionalCallerUserID(c)
+	res, err := getTerrainAssetCatalog(continentID, callerID)
 	if err != nil {
 		bizerr.PanicHTTP(err)
 	}
-	c.Header("Cache-Control", "public, max-age=30")
+	if callerID != 0 || (res.ContinentPrivateAssets != nil && res.ContinentPrivateAssets.Origin != terrain_service.AssetOriginOfficial) {
+		c.Header("Cache-Control", "private, no-store")
+	} else {
+		c.Header("Vary", "Cookie")
+		c.Header("Cache-Control", "public, max-age=30")
+	}
 	app.Response(c, e.SuccessData(res))
 }
 
@@ -105,7 +118,12 @@ func GetAsset(c *gin.Context) {
 	if err != nil {
 		bizerr.PanicHTTP(err)
 	}
-	c.Header("Cache-Control", "public, max-age=30")
+	if callerID != 0 || res.Visibility == terrain_service.AssetVisibilityPrivate || (res.Scope == terrain_service.AssetScopeContinent && res.Origin != terrain_service.AssetOriginOfficial) {
+		c.Header("Cache-Control", "private, no-store")
+	} else {
+		c.Header("Vary", "Cookie")
+		c.Header("Cache-Control", "public, max-age=30")
+	}
 	app.Response(c, e.SuccessData(res))
 }
 
@@ -139,8 +157,17 @@ func serveTerrainAssetAccess(c *gin.Context, access *terrain_service.AssetFileAc
 		return
 	}
 	if snapshot.CanAccelRedirectRaw(c) {
-		internalURL := "/_internal/terrain-assets/" + access.RelURLPath
+		internalURL := access.InternalPrefix + access.RelURLPath
 		snapshot.SendAccelRedirectBinary(c, internalURL, access.MimeType, access.ETag, access.CacheControl)
+		return
+	}
+	if c.Request.Method == http.MethodHead {
+		if info, statErr := os.Stat(access.FullPath); statErr == nil && !info.IsDir() {
+			c.Header("Content-Length", strconv.FormatInt(info.Size(), 10))
+		}
+		c.Header("Content-Type", access.MimeType)
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Status(http.StatusOK)
 		return
 	}
 	raw, err := readTerrainAssetFallback(access.FullPath)
@@ -169,7 +196,11 @@ func GetContinentManifest(c *gin.Context) {
 		bizerr.PanicHTTP(err)
 	}
 	c.Header("ETag", etag)
-	c.Header("Cache-Control", "public, max-age=60")
+	if manifest.Origin == terrain_service.AssetOriginOfficial {
+		c.Header("Cache-Control", "public, max-age=60")
+	} else {
+		c.Header("Cache-Control", "private, no-store")
+	}
 	if c.GetHeader("If-None-Match") == etag {
 		c.Status(http.StatusNotModified)
 		return

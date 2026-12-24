@@ -15,7 +15,7 @@ import (
 type User struct {
 	Id uint64 `json:"id" gorm:"primary_key" form:"id"`
 	// Username    string           `json:"username" form:"username" gorm:"not null;size:52" example:"邮箱或手机号"` //form:后不能有空格，否则接不到值，坑爹
-	Addr     string `json:"addr" form:"addr" gorm:"not null;size:52"` //钱包地址
+	Addr     string `json:"addr" form:"addr" gorm:"not null;size:52;uniqueIndex:uk_sys_user_addr"` //钱包地址
 	Nickname string `json:"nickname" form:"nickname" example:"昵称"`
 	Email    string `json:"email" form:"email" example:"邮箱"`
 	Mobile   string `json:"mobile" form:"mobile" example:"手机号"`

@@ -332,8 +332,8 @@ func resolveNearestPlatformId(platforms []terrainPlatform, point [3]float64) str
 	return bestId
 }
 
-// extractTerrainSpatialAddresses 从已校验的地形状态中提取大陆、建筑与房间空间地址投影。
-func extractTerrainSpatialAddresses(rawState json.RawMessage) ([]address_service.SyncEntry, error) {
+// ExtractSpatialAddresses 从已校验的地形状态中提取大陆、建筑与房间空间地址投影。
+func ExtractSpatialAddresses(rawState json.RawMessage) ([]address_service.SyncEntry, error) {
 	unpacked, _, err := expandTerrainObjectBlock(rawState)
 	if err != nil {
 		return nil, err

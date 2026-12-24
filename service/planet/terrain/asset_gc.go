@@ -4,14 +4,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
-	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"senspace/domain"
-	"senspace/domain/ds"
+	"senspace/domain/planet/planet"
 	terrain_domain "senspace/domain/planet/terrain"
 	"senspace/domain/task"
 	"senspace/pkg/bizerr"
@@ -32,8 +34,9 @@ const (
 )
 
 type terrainAssetGCPayload struct {
-	AssetId          string `json:"assetId"`
+	AssetId          string `json:"assetId,omitempty"`
 	OwnerContinentId string `json:"ownerContinentId,omitempty"`
+	CleanupContinent bool   `json:"cleanupContinent,omitempty"`
 }
 
 func init() {
@@ -54,14 +57,24 @@ func checkTerrainAssetGCAccess(_ *task.AsyncTask, _ uint64) error {
 func ExtractReferencedAssetIDsFromTerrainJSON(raw []byte) []string {
 	var doc struct {
 		Platform *struct {
-			MaterialId   string `json:"materialId"`
-			Fence        *struct{ MaterialId string `json:"materialId"` } `json:"fence"`
+			MaterialId string `json:"materialId"`
+			Fence      *struct {
+				MaterialId string `json:"materialId"`
+			} `json:"fence"`
 			SurfaceBlend *struct {
-				Base      string `json:"base"`
-				Steep     *struct{ MaterialId string `json:"materialId"` } `json:"steep"`
-				Highland  *struct{ MaterialId string `json:"materialId"` } `json:"highland"`
-				Lowland   *struct{ MaterialId string `json:"materialId"` } `json:"lowland"`
-				WaterEdge *struct{ MaterialId string `json:"materialId"` } `json:"waterEdge"`
+				Base  string `json:"base"`
+				Steep *struct {
+					MaterialId string `json:"materialId"`
+				} `json:"steep"`
+				Highland *struct {
+					MaterialId string `json:"materialId"`
+				} `json:"highland"`
+				Lowland *struct {
+					MaterialId string `json:"materialId"`
+				} `json:"lowland"`
+				WaterEdge *struct {
+					MaterialId string `json:"materialId"`
+				} `json:"waterEdge"`
 			} `json:"surfaceBlend"`
 			Mountains []struct {
 				Texture string `json:"texture"`
@@ -72,14 +85,24 @@ func ExtractReferencedAssetIDsFromTerrainJSON(raw []byte) []string {
 			} `json:"mountains"`
 		} `json:"platform"`
 		Platforms []struct {
-			MaterialId   string `json:"materialId"`
-			Fence        *struct{ MaterialId string `json:"materialId"` } `json:"fence"`
+			MaterialId string `json:"materialId"`
+			Fence      *struct {
+				MaterialId string `json:"materialId"`
+			} `json:"fence"`
 			SurfaceBlend *struct {
-				Base      string `json:"base"`
-				Steep     *struct{ MaterialId string `json:"materialId"` } `json:"steep"`
-				Highland  *struct{ MaterialId string `json:"materialId"` } `json:"highland"`
-				Lowland   *struct{ MaterialId string `json:"materialId"` } `json:"lowland"`
-				WaterEdge *struct{ MaterialId string `json:"materialId"` } `json:"waterEdge"`
+				Base  string `json:"base"`
+				Steep *struct {
+					MaterialId string `json:"materialId"`
+				} `json:"steep"`
+				Highland *struct {
+					MaterialId string `json:"materialId"`
+				} `json:"highland"`
+				Lowland *struct {
+					MaterialId string `json:"materialId"`
+				} `json:"lowland"`
+				WaterEdge *struct {
+					MaterialId string `json:"materialId"`
+				} `json:"waterEdge"`
 			} `json:"surfaceBlend"`
 			Mountains []struct {
 				Texture string `json:"texture"`
@@ -115,11 +138,19 @@ func ExtractReferencedAssetIDsFromTerrainJSON(raw []byte) []string {
 		materialId string,
 		fenceMat string,
 		blend *struct {
-			Base      string `json:"base"`
-			Steep     *struct{ MaterialId string `json:"materialId"` } `json:"steep"`
-			Highland  *struct{ MaterialId string `json:"materialId"` } `json:"highland"`
-			Lowland   *struct{ MaterialId string `json:"materialId"` } `json:"lowland"`
-			WaterEdge *struct{ MaterialId string `json:"materialId"` } `json:"waterEdge"`
+			Base  string `json:"base"`
+			Steep *struct {
+				MaterialId string `json:"materialId"`
+			} `json:"steep"`
+			Highland *struct {
+				MaterialId string `json:"materialId"`
+			} `json:"highland"`
+			Lowland *struct {
+				MaterialId string `json:"materialId"`
+			} `json:"lowland"`
+			WaterEdge *struct {
+				MaterialId string `json:"materialId"`
+			} `json:"waterEdge"`
 		},
 		mountains []struct {
 			Texture string `json:"texture"`
@@ -236,10 +267,15 @@ func SyncAssetRefsForTarget(tx *gorm.DB, refType, refID string, assetIDs []strin
 			}
 		}
 		for cid, slugs := range unresolvedByContinent {
+			ownerID, perr := ParseContinentID(cid)
+			if perr != nil {
+				continue
+			}
+			// 晋升公用后的 Kit 包仍保留 owner_continent_id，不能叠加 scope='continent' 过滤，否则子部件引用追踪中断。
 			var packs []terrain_domain.Asset
 			if err := tx.Select("id, content_hash, meta_json").
-				Where("scope = ? AND owner_continent_id = ? AND pack_id <> '' AND status = ?",
-					AssetScopeContinent, cid, AssetStatusReady).
+				Where("owner_continent_id = ? AND pack_id <> '' AND status = ?",
+					ownerID, AssetStatusReady).
 				Find(&packs).Error; err != nil {
 				return nil, err
 			}
@@ -330,7 +366,7 @@ func EnqueueDelayedAssetGC(assetIDs []string, delay time.Duration) {
 			continue
 		}
 		cid, _, _, _ := ParseContinentAssetID(trimmed)
-		_, _ = task_service.Enqueue(task_service.EnqueueRequest{
+		if _, err := task_service.Enqueue(task_service.EnqueueRequest{
 			TaskType:  task.TypeTerrainAssetGC,
 			TaskKey:   trimmed,
 			BizType:   terrainAssetGCBizType,
@@ -343,8 +379,52 @@ func EnqueueDelayedAssetGC(assetIDs []string, delay time.Duration) {
 			Priority:  200,
 			MaxRetry:  2,
 			NotBefore: &notBefore,
-		})
+		}); err != nil {
+			log.Printf("地形资产 %s 回收任务入队失败: %v", trimmed, err)
+		}
 	}
+}
+
+// EnqueueContinentDirCleanup 在大陆已逻辑删除但磁盘清理失败时入队异步重试，复用 sys_async_task。
+func EnqueueContinentDirCleanup(continentID uint64) {
+	if domain.Db == nil || !planet.IsUserID(continentID) {
+		return
+	}
+	cid := strconv.FormatUint(continentID, 10)
+	if _, err := task_service.Enqueue(task_service.EnqueueRequest{
+		TaskType:  task.TypeTerrainAssetGC,
+		TaskKey:   "continent-dir:" + cid,
+		BizType:   terrainAssetGCBizType,
+		BizName:   "continent-dir:" + cid,
+		DedupeKey: "terrain-continent-gc:" + cid,
+		Payload: terrainAssetGCPayload{
+			OwnerContinentId: cid,
+			CleanupContinent: true,
+		},
+		Priority: 150,
+		MaxRetry: 5,
+	}); err != nil {
+		log.Printf("大陆 %s 目录清理任务入队失败: %v", cid, err)
+	}
+}
+
+// CollectDeletedContinentDir 二次核对数据库确认为已删除的用户大陆后，安全回收残留目录。
+func CollectDeletedContinentDir(continentID uint64) error {
+	if domain.Db == nil || !planet.IsUserID(continentID) {
+		return nil
+	}
+	var row terrain_domain.Continent
+	err := domain.Db.Select("id, origin, status").Where("id = ?", continentID).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if row.Origin == AssetOriginOfficial || row.Status != "deleted" {
+		return nil
+	}
+	return os.RemoveAll(continentStorageRootDir(continentID))
 }
 
 func runTerrainAssetGCTask(item *task.AsyncTask) error {
@@ -352,7 +432,17 @@ func runTerrainAssetGCTask(item *task.AsyncTask) error {
 		return nil
 	}
 	var payload terrainAssetGCPayload
-	if err := json.Unmarshal([]byte(item.PayloadJson), &payload); err != nil || payload.AssetId == "" {
+	if err := json.Unmarshal([]byte(item.PayloadJson), &payload); err != nil {
+		return fmt.Errorf("%w: 资产回收任务载荷无效", task_service.ErrPermanentFailure)
+	}
+	if payload.CleanupContinent {
+		cid, err := ParseContinentID(payload.OwnerContinentId)
+		if err != nil {
+			return fmt.Errorf("%w: 大陆目录回收编号无效", task_service.ErrPermanentFailure)
+		}
+		return CollectDeletedContinentDir(cid)
+	}
+	if payload.AssetId == "" {
 		return fmt.Errorf("%w: 资产回收任务载荷无效", task_service.ErrPermanentFailure)
 	}
 	_, err := CollectOrphanContinentAssetIfUnreferenced(payload.AssetId)
@@ -360,15 +450,31 @@ func runTerrainAssetGCTask(item *task.AsyncTask) error {
 }
 
 // CollectOrphanContinentAssetIfUnreferenced 在事务锁下二次确认非官方大陆私有资产引用仍为 0，确认后原子清理记录与磁盘文件。
+// 严格遵循 pla_planet -> pla_terrain_continent -> pla_terrain_asset 锁序。
 func CollectOrphanContinentAssetIfUnreferenced(assetID string) (bool, error) {
 	if domain.Db == nil || strings.TrimSpace(assetID) == "" {
 		return false, nil
 	}
-	var pathsToRemove []string
-	var removeDir string
+	var pre terrain_domain.Asset
+	if err := domain.Db.Select("id, scope, origin, owner_continent_id").Where("id = ?", assetID).First(&pre).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if pre.Scope != AssetScopeContinent || pre.Origin == AssetOriginOfficial || !planet.IsUserID(pre.OwnerContinentId) {
+		return false, nil
+	}
+	var deleted terrain_domain.Asset
 	collected := false
 
 	err := domain.Db.Transaction(func(tx *gorm.DB) error {
+		if _, err := lockContinentHierarchyForSystem(tx, pre.OwnerContinentId); err != nil {
+			if bizerr.IsKind(err, bizerr.KindNotFound) {
+				return nil
+			}
+			return err
+		}
 		var row terrain_domain.Asset
 		ferr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("id = ?", assetID).First(&row).Error
@@ -379,7 +485,7 @@ func CollectOrphanContinentAssetIfUnreferenced(assetID string) (bool, error) {
 			return ferr
 		}
 		// 官方大陆与公用资产池永不被自动引用归零 GC 删除。
-		if row.Scope != AssetScopeContinent || row.Origin == AssetOriginOfficial {
+		if row.Scope != AssetScopeContinent || row.Origin == AssetOriginOfficial || !planet.IsUserID(row.OwnerContinentId) {
 			return nil
 		}
 		var refCount int64
@@ -389,21 +495,10 @@ func CollectOrphanContinentAssetIfUnreferenced(assetID string) (bool, error) {
 		if refCount > 0 {
 			return nil
 		}
-		for _, rel := range []string{row.FilePath, row.Lod1FilePath, row.Lod2FilePath, row.Ktx2FilePath, row.NormalFilePath, row.DataFilePath} {
-			cleaned := strings.TrimLeft(filepath.ToSlash(strings.TrimSpace(rel)), "/")
-			if cleaned != "" && !strings.Contains(cleaned, "..") {
-				pathsToRemove = append(pathsToRemove, filepath.Join(ds.TerrainAssetsRoot(), filepath.FromSlash(cleaned)))
-			}
+		if err := changeContinentUsage(tx, row, terrain_domain.Asset{}); err != nil {
+			return err
 		}
-		if row.OwnerContinentId != "" {
-			var remainingInContinent int64
-			_ = tx.Model(&terrain_domain.Asset{}).
-				Where("scope = ? AND owner_continent_id = ? AND id <> ?", AssetScopeContinent, row.OwnerContinentId, row.Id).
-				Count(&remainingInContinent).Error
-			if remainingInContinent == 0 {
-				removeDir = continentStorageRootDir(row.OwnerContinentId)
-			}
-		}
+		deleted = row
 		if err := tx.Delete(&row).Error; err != nil {
 			return err
 		}
@@ -414,13 +509,9 @@ func CollectOrphanContinentAssetIfUnreferenced(assetID string) (bool, error) {
 		return false, err
 	}
 	if collected {
-		for _, full := range pathsToRemove {
-			_ = os.Remove(full)
-		}
-		if removeDir != "" {
-			_ = os.RemoveAll(removeDir)
-		}
 		InvalidateDynamicAssetCache(assetID)
+		InvalidateContinentReferenceCache(deleted.OwnerContinentId)
+		return true, reconcileAssetFiles(deleted, nil)
 	}
 	return collected, nil
 }
@@ -436,145 +527,162 @@ func HasAssetRef(assetID string) bool {
 	return err == nil && count > 0
 }
 
-// IsAssetReadableByCaller 校验请求者是否可读取该资产文件/元数据：
-// 公用公开资产与官方大陆资产对全部访客放行；私有大陆资产仅对作者或已被已发布星球/大陆模板引用时放行。
+// 私有大陆的单资产接口与清单采用同一读权限。晋升后按公用资产授权。
 func IsAssetReadableByCaller(row terrain_domain.Asset, callerUserID uint64) bool {
-	if row.Visibility == "" || row.Visibility == AssetVisibilityPublic {
-		return true
+	if row.Scope == AssetScopeContinent {
+		_, err := readableContinent(row.OwnerContinentId, callerUserID)
+		return err == nil
 	}
-	if row.Origin == AssetOriginOfficial {
-		return true
-	}
-	if callerUserID != 0 && row.AuthorId == callerUserID {
-		return true
-	}
-	if HasAssetRef(row.Id) {
-		return true
-	}
-	// 若归属大陆已发布为公开模板，也放行该大陆私有资产加载。
-	if row.Scope == AssetScopeContinent && row.OwnerContinentId != "" && domain.Db != nil {
-		var pubCount int64
-		err := domain.Db.Model(&terrain_domain.Template{}).
-			Where("(id = ? OR theme_id = ?) AND status = ?", row.OwnerContinentId, row.OwnerContinentId, TemplateStatusPublished).
-			Count(&pubCount).Error
-		if err == nil && pubCount > 0 {
-			return true
-		}
-	}
-	return false
+	return row.Visibility == "" || row.Visibility == AssetVisibilityPublic || row.Origin == AssetOriginOfficial || (callerUserID != 0 && row.AuthorId == callerUserID) || HasAssetRef(row.Id)
 }
 
-// ValidateReferencedAssetsWritableByUser 校验当前写入方（星球保存或模板发布）是否有权引用文档内的动态／大陆私有资产：
-// 1. 官方资产、公开／公用资产、以及资产原作者本人始终放行；
-// 2. 他人大陆私有资产仅在归属大陆已发布并授予对应许可时放行（星球使用需 != view-only，模板二创需 == remixable），
-//    彻底杜绝跨用户盗用未公开或仅参观大陆的私有模型／贴图。
-func ValidateReferencedAssetsWritableByUser(assetIDs []string, callerUserID uint64, forTemplatePublish bool) error {
-	if len(assetIDs) == 0 || domain.Db == nil {
-		return nil
-	}
-	cleanSet := make(map[string]struct{}, len(assetIDs))
-	cleanIDs := make([]string, 0, len(assetIDs))
-	for _, raw := range assetIDs {
-		norm := NormalizeAnyDynamicAssetID(raw)
-		if norm == "" || !IsAnyDynamicTerrainAssetID(norm) {
-			continue
-		}
-		if _, dup := cleanSet[norm]; dup {
-			continue
-		}
-		cleanSet[norm] = struct{}{}
-		cleanIDs = append(cleanIDs, norm)
-	}
-	if len(cleanIDs) == 0 {
-		return nil
-	}
-
-	var rows []terrain_domain.Asset
-	if err := domain.Db.Where("id IN ?", cleanIDs).Find(&rows).Error; err != nil {
+// 只允许已发布的公开大陆和官方大陆；requirePublic=false 时允许作者在未上架草稿模板中引用本人私有/草稿大陆。
+// 公开星球与上架模板强制要求大陆已公开且已发布，防止访客访问时全部 403。
+func checkContinentReference(tx *gorm.DB, id, userID uint64, forTemplate bool, targetID string, requirePublic bool) error {
+	row, err := findContinent(tx.Clauses(clause.Locking{Strength: "SHARE"}), id)
+	if err != nil {
 		return err
 	}
-	rowByID := make(map[string]terrain_domain.Asset, len(rows))
-	for _, r := range rows {
-		rowByID[r.Id] = r
-	}
-
-	// 按大陆缓存授权查询结果，避免同一大陆多资产重复查表。
-	continentAllowedCache := map[string]bool{}
-	canUseContinentPrivate := func(continentID string) bool {
-		cid := NormalizeContinentID(continentID)
-		if cid == "" {
-			return false
+	// 归档后只能在原来的星球或模板上延续依赖，作者也不能在新目标上添加。
+	if row.Status == "archived" {
+		if targetID == "" || row.Visibility != AssetVisibilityPublic && row.AuthorId != userID {
+			return bizerr.Forbidden("已归档大陆不能新增引用")
 		}
-		if allowed, cached := continentAllowedCache[cid]; cached {
-			return allowed
+		if requirePublic && row.Visibility != AssetVisibilityPublic {
+			return bizerr.Forbidden("已归档私有大陆不能用于公开目标")
 		}
 		var count int64
-		q := domain.Db.Model(&terrain_domain.Template{}).
-			Where("(id = ? OR theme_id = ?) AND status = ?", cid, cid, TemplateStatusPublished)
-		if forTemplatePublish {
-			q = q.Where("license = ?", TemplateLicenseRemixable)
-		} else {
-			q = q.Where("license <> ?", TemplateLicenseViewOnly)
+		refType := AssetRefTypePlanet
+		if forTemplate {
+			refType = AssetRefTypeTemplate
 		}
-		err := q.Count(&count).Error
-		allowed := err == nil && count > 0
-		continentAllowedCache[cid] = allowed
-		return allowed
+		if err := tx.Model(&terrain_domain.AssetRef{}).Where("ref_type = ? AND ref_id = ? AND asset_id LIKE ?", refType, targetID, fmt.Sprintf("continent:%d:%%", id)).Count(&count).Error; err != nil {
+			return err
+		}
+		if count == 0 {
+			q := tx.Model(&terrain_domain.Document{}).Where("planet_id = ?", targetID).Where(themeReferenceSQL, fmt.Sprint(id))
+			if forTemplate {
+				q = tx.Model(&terrain_domain.Template{}).Where("id = ? AND continent_id = ?", targetID, id)
+			}
+			if err := q.Count(&count).Error; err != nil {
+				return err
+			}
+		}
+		if count > 0 {
+			return nil
+		}
+		return bizerr.Forbidden("已归档大陆不能新增引用")
 	}
-
-	checkRowWritable := func(row terrain_domain.Asset) bool {
-		if row.Origin == AssetOriginOfficial {
-			return true
+	if row.AuthorId == userID && userID != 0 {
+		if requirePublic && !publicContinent(row) {
+			return bizerr.Conflict("大陆尚未公开发布，请先设为公开并发布后再保存")
 		}
-		if row.Visibility == "" || row.Visibility == AssetVisibilityPublic {
-			return true
-		}
-		if callerUserID != 0 && row.AuthorId == callerUserID {
-			return true
-		}
-		if row.Scope == AssetScopeContinent && row.OwnerContinentId != "" {
-			return canUseContinentPrivate(row.OwnerContinentId)
-		}
-		return false
+		return nil
 	}
+	if !publicContinent(row) {
+		return bizerr.Forbidden("不能引用未公开的大陆")
+	}
+	if row.Origin == AssetOriginOfficial {
+		return nil
+	}
+	var licenses []string
+	if err := tx.Model(&terrain_domain.Template{}).Where("continent_id = ? AND status = ?", id, TemplateStatusPublished).Pluck("license", &licenses).Error; err != nil {
+		return err
+	}
+	for _, license := range licenses {
+		if license == TemplateLicenseRemixable || !forTemplate && license != TemplateLicenseViewOnly {
+			return nil
+		}
+	}
+	if len(licenses) > 0 {
+		return bizerr.Forbidden("大陆模板未授权该用途")
+	}
+	return nil
+}
 
-	for _, id := range cleanIDs {
-		if row, found := rowByID[id]; found {
-			if !checkRowWritable(row) {
-				return bizerr.Forbidden("包含无权引用的他人大陆私有资产: " + id)
+// 按大陆合并权限查询，兼容离线清单及 Kit 子部件。公用晋升资产（含晋升 Kit 包内子部件）不再依赖大陆可见性。
+// 所有涉及大陆按编号升序加共享锁，避免并发引用多个大陆时锁序冲突。
+func validateAssetReferences(tx *gorm.DB, assetIDs []string, callerUserID uint64, forTemplate bool, targetID string, requirePublic bool) error {
+	if len(assetIDs) == 0 {
+		return nil
+	}
+	var rows []terrain_domain.Asset
+	if err := tx.Where("id IN ?", assetIDs).Find(&rows).Error; err != nil {
+		return err
+	}
+	byID := make(map[string]terrain_domain.Asset, len(rows))
+	for _, row := range rows {
+		byID[row.Id] = row
+	}
+	sharedPacksByContinent := map[uint64][]terrain_domain.Asset{}
+	loadSharedPacks := func(owner uint64) ([]terrain_domain.Asset, error) {
+		if cached, ok := sharedPacksByContinent[owner]; ok {
+			return cached, nil
+		}
+		var packs []terrain_domain.Asset
+		if err := tx.Select("id, scope, visibility, author_id, origin, meta_json").
+			Where("owner_continent_id = ? AND scope = ? AND kind = ? AND pack_id <> '' AND status = ?",
+				owner, AssetScopeShared, AssetKindModel, AssetStatusReady).
+			Find(&packs).Error; err != nil {
+			return nil, err
+		}
+		sharedPacksByContinent[owner] = packs
+		return packs, nil
+	}
+	needCheck := map[uint64]struct{}{}
+	for _, id := range assetIDs {
+		if row, found := byID[id]; found && row.Scope != AssetScopeContinent {
+			if row.Visibility == AssetVisibilityPrivate && row.AuthorId != callerUserID && row.Origin != AssetOriginOfficial {
+				return bizerr.Forbidden("包含无权引用的私有资产: " + id)
 			}
 			continue
 		}
-		// 未直接命中单资产行时，检查是否归属于大陆多节点 Kit 包或离线官方清单。
 		cid, assetType, slug, ok := ParseContinentAssetID(id)
 		if !ok {
 			continue
 		}
-		if diskManifest, derr := readDiskContinentManifest(cid); derr == nil && diskManifest != nil {
-			if diskManifest.Origin == AssetOriginOfficial {
-				continue
-			}
-			if !canUseContinentPrivate(cid) {
-				return bizerr.Forbidden("包含无权引用的他人大陆私有资产: " + id)
-			}
-			continue
+		owner, err := ParseContinentID(cid)
+		if err != nil {
+			return err
 		}
 		if assetType == "model" {
-			var packs []terrain_domain.Asset
-			if perr := domain.Db.
-				Where("scope = ? AND owner_continent_id = ? AND kind = ? AND pack_id <> '' AND status = ?",
-					AssetScopeContinent, cid, AssetKindModel, AssetStatusReady).
-				Find(&packs).Error; perr == nil {
-				for _, pack := range packs {
-					if packMetaContainsItem(pack.MetaJson, slug) {
-						if !checkRowWritable(pack) {
-							return bizerr.Forbidden("包含无权引用的他人大陆私有资产: " + id)
-						}
-						break
+			packs, err := loadSharedPacks(owner)
+			if err != nil {
+				return err
+			}
+			promotedMatch := false
+			for _, pack := range packs {
+				if packMetaContainsItem(pack.MetaJson, slug) {
+					if pack.Visibility == AssetVisibilityPrivate && pack.AuthorId != callerUserID && pack.Origin != AssetOriginOfficial {
+						return bizerr.Forbidden("包含无权引用的私有资产: " + id)
 					}
+					promotedMatch = true
+					break
 				}
 			}
+			if promotedMatch {
+				continue
+			}
+		}
+		needCheck[owner] = struct{}{}
+	}
+	if len(needCheck) == 0 {
+		return nil
+	}
+	continentIDs := make([]uint64, 0, len(needCheck))
+	for owner := range needCheck {
+		continentIDs = append(continentIDs, owner)
+	}
+	slices.Sort(continentIDs)
+	for _, owner := range continentIDs {
+		if err := checkContinentReference(tx, owner, callerUserID, forTemplate, targetID, requirePublic); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// 校验星球或模板是否可以引用指定资产集合。
+func ValidateReferencedAssetsWritableByUser(assetIDs []string, callerUserID uint64, forTemplatePublish bool) error {
+	return validateAssetReferences(domain.Db, assetIDs, callerUserID, forTemplatePublish, "", true)
 }

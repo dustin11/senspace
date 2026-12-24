@@ -173,13 +173,16 @@ func TestFactoryPublishAndManageRelease(t *testing.T) {
 	marketResp := env.doJSON(http.MethodGet, "/api/v1/factory/market", nil)
 	require.Equal(t, http.StatusOK, marketResp.Code)
 	require.NoError(t, json.Unmarshal(marketResp.Body.Bytes(), &publishResp))
-	var marketList []factory_service.PublishRecord
+	var marketList []factory_service.MarketPluginCard
 	require.NoError(t, json.Unmarshal(publishResp.Data, &marketList))
 	require.NotEmpty(t, marketList)
 	matched := false
-	for _, item := range marketList {
-		if item.Id == created.Id {
-			require.Equal(t, "10001", item.Author.Id)
+	for _, card := range marketList {
+		if card.PluginId == created.PluginId {
+			require.Equal(t, created.Version, card.CurrentVersion)
+			require.Len(t, card.Versions, 1)
+			require.Equal(t, created.Id, card.Versions[0].Id)
+			require.Equal(t, "10001", card.Versions[0].Author.Id)
 			matched = true
 			break
 		}
@@ -244,8 +247,8 @@ func TestFactoryPublishAndManageRelease(t *testing.T) {
 	require.Equal(t, 200409, publishResp.Code)
 }
 
-// 铸造与升级流程。
-func TestFactoryOwnershipUpgradeFlow(t *testing.T) {
+// 铸造后按有效版本展示免费升级与跨主版本付费升级提示。
+func TestFactoryOwnershipUpgradeHints(t *testing.T) {
 	env := setupFactoryTestEnv(t)
 
 	pluginId := env.preparePlugin(factoryUpgradePluginID, "Upgrade Plugin", "升级插件", "1.0.0", map[string]string{
@@ -333,15 +336,8 @@ func TestFactoryOwnershipUpgradeFlow(t *testing.T) {
 	require.Equal(t, releaseV11.Id, ownershipViews[0].LatestAvailableReleaseId)
 	require.Equal(t, "0", ownershipViews[0].UpgradePrice)
 
-	upgradeResp := env.doJSON(http.MethodPost, "/api/v1/factory/ownership/"+ownershipViews[0].Id+"/upgrade", map[string]string{
-		"toReleaseId": releaseV11.Id,
-	})
-	require.Equal(t, http.StatusOK, upgradeResp.Code)
-	require.NoError(t, json.Unmarshal(upgradeResp.Body.Bytes(), &apiResp))
-	var upgradeRecord factory_service.UpgradeRecord
-	require.NoError(t, json.Unmarshal(apiResp.Data, &upgradeRecord))
-	require.Equal(t, factorydomain.UpgradeTypeFree, upgradeRecord.UpgradeType)
-	require.Equal(t, "0", upgradeRecord.PaidAmount)
+	// 发布新版只改变升级提示，现有资产继续使用铸造时的版本。
+	require.Equal(t, releaseV1.Id, ownershipViews[0].EffectiveReleaseId)
 
 	env.writePluginVersion(pluginId, "Upgrade Plugin", "升级插件 2.0", "2.0.0", map[string]string{
 		"src/index.ts": "export const plugin = 'v2';\n",
@@ -377,22 +373,7 @@ func TestFactoryOwnershipUpgradeFlow(t *testing.T) {
 	require.Equal(t, releaseV2.Id, ownershipViews[0].LatestAvailableReleaseId)
 	require.Equal(t, "0.5", ownershipViews[0].UpgradePrice)
 
-	upgradeResp = env.doJSON(http.MethodPost, "/api/v1/factory/ownership/"+ownershipViews[0].Id+"/upgrade", map[string]string{
-		"toReleaseId": releaseV2.Id,
-	})
-	require.Equal(t, http.StatusOK, upgradeResp.Code)
-	require.NoError(t, json.Unmarshal(upgradeResp.Body.Bytes(), &apiResp))
-	require.NoError(t, json.Unmarshal(apiResp.Data, &upgradeRecord))
-	require.Equal(t, factorydomain.UpgradeTypePaid, upgradeRecord.UpgradeType)
-	require.Equal(t, "0.5", upgradeRecord.PaidAmount)
-
-	ownershipResp = env.doJSON(http.MethodGet, "/api/v1/factory/ownership/my", nil)
-	require.Equal(t, http.StatusOK, ownershipResp.Code)
-	require.NoError(t, json.Unmarshal(ownershipResp.Body.Bytes(), &apiResp))
-	require.NoError(t, json.Unmarshal(apiResp.Data, &ownershipViews))
-	require.Len(t, ownershipViews, 1)
-	require.Equal(t, factorydomain.OwnershipUpgradeStateUpToDate, ownershipViews[0].UpgradeState)
-	require.Equal(t, releaseV2.Id, ownershipViews[0].EffectiveReleaseId)
+	require.Equal(t, releaseV1.Id, ownershipViews[0].EffectiveReleaseId)
 }
 
 // dev 配置与测试数据。
@@ -412,12 +393,13 @@ func setupFactoryTestEnv(t *testing.T) *factoryTestEnv {
 	pluginRuntimeRoot := t.TempDir()
 
 	// 数据库使用 dev 配置，插件和构建目录改为临时路径。
+	setting.Config.App.RuntimeRootPath = t.TempDir()
 	setting.Config.App.FilePath.Plugin = pluginRoot
 	setting.Config.App.PluginSourceRoot = pluginSourceRoot
 	setting.Config.App.PluginRuntimeRoot = pluginRuntimeRoot
 	setting.Config.App.PluginBuilderImage = "senspace/plugin-builder:test"
 
-	domain.Setup()
+	require.NoError(t, domain.Setup())
 	require.NotNil(t, domain.Db)
 	d_util.InitTable(domain.Db)
 	executeSQLFile(t, domain.Db, filepath.Join(repoRoot(t), "asset", "database", "factory_test_seed.sql"))
@@ -471,7 +453,7 @@ func loadFactoryDevConfig(t *testing.T) {
 	setting.Config.Database.User = testEnvOrDefault("SENSPACE_TEST_DB_USER", "root")
 	setting.Config.Database.Password = testEnvOrDefault("SENSPACE_TEST_DB_PASSWORD", "smart@vserp")
 	setting.Config.Database.Host = testEnvOrDefault("SENSPACE_TEST_DB_HOST", "127.0.0.1:3307")
-	setting.Config.Database.Name = testEnvOrDefault("SENSPACE_TEST_DB_NAME", "senspace")
+	setting.Config.Database.Name = testEnvOrDefault("SENSPACE_TEST_DB_NAME", "senspace_factory_api_test")
 	require.NoError(t, d_util.EnsureDatabaseExists(setting.Config.Database.Name))
 }
 

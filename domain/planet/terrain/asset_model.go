@@ -15,8 +15,8 @@ type Asset struct {
 	Id string `json:"id" gorm:"column:id;type:varchar(128);primaryKey"`
 	// Scope 区分资产归属作用域：shared（公用） / continent（大陆私有）。
 	Scope string `json:"scope" gorm:"column:scope;type:varchar(16);not null;default:'shared';index:idx_pla_asset_scope_owner,priority:1"`
-	// OwnerContinentId 为归属大陆标识（如 fairytale / desert-demo）；公用资产为空字符串。
-	OwnerContinentId string `json:"ownerContinentId" gorm:"column:owner_continent_id;type:varchar(64);not null;default:'';index:idx_pla_asset_scope_owner,priority:2"`
+	// OwnerContinentId 为物理归属大陆编号，公用池为 0；晋升后仍保留原编号。
+	OwnerContinentId uint64 `json:"ownerContinentId,string" gorm:"column:owner_continent_id;not null;default:0;index:idx_pla_asset_scope_owner,priority:2"`
 	// Visibility 控制目录可见性：public（公共可检索复用） / private（仅归属大陆与作者可见，随已发布大陆按引用放行）。
 	Visibility string `json:"visibility" gorm:"column:visibility;type:varchar(16);not null;default:'public';index:idx_pla_asset_visibility"`
 	// Origin 标识资产来源：official（官方大陆包，受保护防误删） / user（用户上传或生成）。
@@ -39,7 +39,7 @@ type Asset struct {
 	MimeType string `json:"mimeType" gorm:"column:mime_type;type:varchar(64);not null"`
 	// ContentHash 为资产文件 SHA-256 摘要，兼作版本查询参数与 ETag。
 	ContentHash string `json:"contentHash" gorm:"column:content_hash;type:char(64);not null"`
-	// FilePath 为相对 terrain-assets 根目录的文件路径（绝不直接暴露给客户端）。
+	// FilePath 为相对所属资产根目录的文件路径（绝不直接暴露给客户端）。
 	FilePath string `json:"-" gorm:"column:file_path;type:varchar(255);not null"`
 	// FileBytes 为资产文件字节大小。
 	FileBytes int `json:"fileBytes" gorm:"column:file_bytes;not null;default:0"`

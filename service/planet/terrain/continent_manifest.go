@@ -4,14 +4,19 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"senspace/domain"
-	"senspace/domain/ds"
+	"senspace/domain/planet/planet"
 	terrain_domain "senspace/domain/planet/terrain"
 	"senspace/pkg/bizerr"
 	"senspace/service/planet/snapshot"
@@ -26,6 +31,7 @@ type ContinentInteractionAnchor struct {
 
 // ContinentKitItemManifest 描述多节点 Kit GLB 内单个逻辑部件的局部安装原点、尺寸、三档偏移与声明式渲染元数据。
 type ContinentKitItemManifest struct {
+	Id                     string                                `json:"id,omitempty"` // 规范模型编号
 	LegacyId               string                                `json:"legacyId,omitempty"`
 	Parts                  []string                              `json:"parts,omitempty"`
 	Origin                 [3]float64                            `json:"origin"`
@@ -79,6 +85,7 @@ type ContinentMaterialManifest struct {
 	BaseColorUrl       string   `json:"baseColorUrl"`
 	Ktx2Url            string   `json:"ktx2Url,omitempty"`
 	NormalUrl          string   `json:"normalUrl,omitempty"`
+	NormalHash         string   `json:"normalHash,omitempty"` // 法线独立版本摘要
 	NormalFormat       string   `json:"normalFormat,omitempty"`
 	Repeat             bool     `json:"repeat"`
 	Roughness          float64  `json:"roughness"`
@@ -107,8 +114,8 @@ type ContinentPaletteItemManifest struct {
 
 // ContinentPaletteGroupManifest 描述大陆专属建造菜单分组（如“童话建筑”“建筑构件”）。
 type ContinentPaletteGroupManifest struct {
-	Label string                           `json:"label"`
-	Items []ContinentPaletteItemManifest   `json:"items"`
+	Label string                         `json:"label"`
+	Items []ContinentPaletteItemManifest `json:"items"`
 }
 
 // ContinentWorldTemplateMeta 描述大陆可作为完整世界模板投放的摘要元数据（供前端动态发现，免硬编码官方模板列表）。
@@ -123,16 +130,18 @@ type ContinentWorldTemplateMeta struct {
 
 // OfficialContinentSummary 为官方大陆目录接口返回的轻量条目。
 type OfficialContinentSummary struct {
-	ContinentId   string                        `json:"continentId"`
-	Name          string                        `json:"name"`
-	Revision      int64                         `json:"revision"`
-	ContentHash   string                        `json:"contentHash,omitempty"`
-	WorldTemplate *ContinentWorldTemplateMeta   `json:"worldTemplate,omitempty"`
-	TemplateUrl   string                        `json:"templateUrl,omitempty"`
+	Code          string                      `json:"code,omitempty"` // 业务短码，不作为目录键
+	ContinentId   string                      `json:"continentId"`
+	Name          string                      `json:"name"`
+	Revision      int64                       `json:"revision"`
+	ContentHash   string                      `json:"contentHash,omitempty"`
+	WorldTemplate *ContinentWorldTemplateMeta `json:"worldTemplate,omitempty"`
+	TemplateUrl   string                      `json:"templateUrl,omitempty"`
 }
 
 // ContinentAssetManifest 为单个大陆空间的自包含私有资产总清单（官方与用户自建大陆统一采用此协议）。
 type ContinentAssetManifest struct {
+	Code          string                                  `json:"code,omitempty"` // 业务短码
 	SchemaVersion int                                     `json:"schemaVersion"`
 	ContinentId   string                                  `json:"continentId"`
 	Name          string                                  `json:"name,omitempty"`
@@ -151,7 +160,7 @@ type ContinentAssetManifest struct {
 
 // BuildContinentFileURL 返回大陆私有空间内静态资产文件的公开访问 URL（后端鉴权后由 Nginx X-Accel-Redirect 零拷贝直出）。
 func BuildContinentFileURL(continentID, relFile, hash string) string {
-	cid := NormalizeContinentID(continentID)
+	cid := continentID
 	cleaned := strings.TrimLeft(filepath.ToSlash(strings.TrimSpace(relFile)), "/")
 	if hash != "" {
 		return fmt.Sprintf("/api/v1/terrain-continents/%s/files/%s?v=%s", cid, cleaned, hash)
@@ -189,9 +198,9 @@ func isAllowedContinentFileExt(relPath string) bool {
 	}
 }
 
-func readDiskContinentManifest(continentID string) (*ContinentAssetManifest, error) {
-	cid := NormalizeContinentID(continentID)
-	manifestPath := filepath.Join(continentStorageRootDir(cid), "manifest.json")
+func readDiskContinentManifest(id uint64) (*ContinentAssetManifest, error) {
+	cid := strconv.FormatUint(id, 10)
+	manifestPath := filepath.Join(continentStorageRootDir(id), "manifest.json")
 	raw, err := os.ReadFile(manifestPath)
 	if err != nil {
 		return nil, err
@@ -200,7 +209,9 @@ func readDiskContinentManifest(continentID string) (*ContinentAssetManifest, err
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return nil, fmt.Errorf("parse continent manifest %s: %w", cid, err)
 	}
-	m.ContinentId = cid
+	if m.ContinentId != cid {
+		return nil, fmt.Errorf("大陆 %s 磁盘清单编号不匹配", cid)
+	}
 	if m.SchemaVersion <= 0 {
 		m.SchemaVersion = ContinentManifestSchemaVersion
 	}
@@ -248,7 +259,11 @@ func readDiskContinentManifest(continentID string) (*ContinentAssetManifest, err
 			mat.Ktx2Url = resolveURL(mat.Ktx2Url, mat.ContentHash)
 		}
 		if mat.NormalUrl != "" {
-			mat.NormalUrl = resolveURL(mat.NormalUrl, mat.ContentHash)
+			hash := mat.NormalHash
+			if hash == "" {
+				hash = mat.ContentHash
+			}
+			mat.NormalUrl = resolveURL(mat.NormalUrl, hash)
 		}
 		m.Materials[k] = mat
 	}
@@ -261,56 +276,40 @@ func readDiskContinentManifest(continentID string) (*ContinentAssetManifest, err
 
 // GetContinentManifest 汇总某大陆空间的私有资产清单（无缝融合离线打包清单与数据库动态注册资产，并按权限隔离）。
 func GetContinentManifest(rawContinentID string, callerUserID uint64) (*ContinentAssetManifest, string, error) {
-	cid := NormalizeContinentID(rawContinentID)
-	if !IsValidContinentID(cid) {
-		return nil, "", bizerr.Parameter("大陆标识无效")
+	cid := rawContinentID
+	id, err := ParseContinentID(cid)
+	if err != nil {
+		return nil, "", err
 	}
-
-	manifest := &ContinentAssetManifest{
-		SchemaVersion: ContinentManifestSchemaVersion,
-		ContinentId:   cid,
-		Origin:        AssetOriginUser,
-		Revision:      1,
-		Packs:         map[string]ContinentKitPackManifest{},
-		Models:        map[string]ContinentSingleModelManifest{},
-		Materials:     map[string]ContinentMaterialManifest{},
-		Data:          map[string]ContinentDataManifest{},
+	row, err := readableContinent(id, callerUserID)
+	if err != nil {
+		return nil, "", err
 	}
-
-	hasSource := false
-	if diskManifest, err := readDiskContinentManifest(cid); err == nil && diskManifest != nil {
-		// 磁盘大陆包访问权限校验：官方大陆或已发布大陆公开可读；非官方且未发布时需作者本人。
-		if diskManifest.Origin != AssetOriginOfficial && !isContinentPubliclyReadable(cid, callerUserID) {
-			return nil, "", bizerr.Forbidden("该大陆私有资产包未公开")
-		}
-		*manifest = *diskManifest
-		hasSource = true
+	manifest, err := readDiskContinentManifest(id)
+	if err != nil {
+		return nil, "", fmt.Errorf("读取大陆清单: %w", err)
 	}
-
+	diskName := manifest.Name
+	manifest.Name, manifest.Origin, manifest.Revision = row.Name, row.Origin, row.Revision
+	manifest.Code = ""
+	if row.Code != nil {
+		manifest.Code = *row.Code
+	}
+	if !row.UpdatedAt.IsZero() {
+		manifest.UpdatedAt = row.UpdatedAt.UTC().Format(time.RFC3339Nano)
+	}
+	dbRowCount := 0
 	if domain.Db != nil {
+		// 晋升为公用的资产仍保留 owner_continent_id，合并清单时不过滤 scope，避免从原大陆清单或 Kit 包中断链。
 		var rows []terrain_domain.Asset
-		if err := domain.Db.Where("scope = ? AND owner_continent_id = ? AND status = ?",
-			AssetScopeContinent, cid, AssetStatusReady).
+		if err := domain.Db.Where("owner_continent_id = ? AND status = ?",
+			id, AssetStatusReady).
 			Order("id ASC").
 			Find(&rows).Error; err != nil {
 			return nil, "", err
 		}
-		var maxRev int64 = manifest.Revision
-		var latestTime time.Time
+		dbRowCount = len(rows)
 		for _, row := range rows {
-			if !IsAssetReadableByCaller(row, callerUserID) {
-				continue
-			}
-			hasSource = true
-			if row.Origin == AssetOriginOfficial {
-				manifest.Origin = AssetOriginOfficial
-			}
-			if row.Revision > maxRev {
-				maxRev = row.Revision
-			}
-			if row.UpdatedAt.After(latestTime) {
-				latestTime = row.UpdatedAt
-			}
 			slug := assetSlugFromRow(row)
 			switch {
 			case row.Kind == AssetKindModel && row.PackId != "":
@@ -393,116 +392,155 @@ func GetContinentManifest(rawContinentID string, callerUserID uint64) (*Continen
 				manifest.Data[slug] = item
 			}
 		}
-		manifest.Revision = maxRev
-		if !latestTime.IsZero() {
-			manifest.UpdatedAt = latestTime.UTC().Format(time.RFC3339Nano)
+	}
+	// 官方大陆无 DB 覆写且登记名称与磁盘包一致时，直接沿用主表 manifest_hash，确保与 /official 摘要完全一致。
+	if row.Origin == AssetOriginOfficial && row.ManifestHash != "" && dbRowCount == 0 && row.Name == diskName {
+		manifest.ContentHash = row.ManifestHash
+	} else {
+		// 计算确定性摘要用作 ETag（排除 ContentHash 自身避免循环）。
+		manifest.ContentHash = ""
+		rawBytes, err := json.Marshal(manifest)
+		if err != nil {
+			return nil, "", err
 		}
+		sum := sha256.Sum256(rawBytes)
+		manifest.ContentHash = hex.EncodeToString(sum[:16])
 	}
-
-	if !hasSource {
-		return nil, "", bizerr.NotFound("大陆资产空间不存在或尚未发布")
-	}
-
-	if manifest.UpdatedAt == "" {
-		manifest.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	}
-	// 计算确定性摘要用作 ETag（排除 ContentHash 自身避免循环）。
-	manifest.ContentHash = ""
-	rawBytes, _ := json.Marshal(manifest)
-	sum := sha256.Sum256(rawBytes)
-	manifest.ContentHash = hex.EncodeToString(sum[:16])
 	etag := fmt.Sprintf(`"continent-manifest-%s-r%d-%s"`, cid, manifest.Revision, manifest.ContentHash)
 	return manifest, etag, nil
 }
 
-// IsOfficialContinent 判断指定大陆空间是否归属官方保护资产（由磁盘清单或数据库 origin 字段决定，不按具体大陆 ID 特判）。
+// 官方号段及标记为官方的注册记录均不可通过普通接口改写。
 func IsOfficialContinent(continentID string) bool {
-	cid := NormalizeContinentID(continentID)
-	if !IsValidContinentID(cid) {
+	id, err := ParseContinentID(continentID)
+	if err != nil {
 		return false
 	}
-	if diskManifest, err := readDiskContinentManifest(cid); err == nil && diskManifest != nil && diskManifest.Origin == AssetOriginOfficial {
+	if planet.IsOfficialID(id) {
 		return true
 	}
-	if domain.Db != nil {
-		var count int64
-		if err := domain.Db.Model(&terrain_domain.Asset{}).
-			Where("scope = ? AND owner_continent_id = ? AND origin = ? AND status = ?",
-				AssetScopeContinent, cid, AssetOriginOfficial, AssetStatusReady).
-			Count(&count).Error; err == nil && count > 0 {
-			return true
-		}
-	}
-	return false
+	row, err := lookupContinent(id)
+	return err == nil && row.Origin == AssetOriginOfficial
 }
 
-// ListOfficialContinents 动态扫描全部官方大陆清单摘要（支持任意数量官方大陆零代码热插拔）。
+// 官方摘要直接使用主表快照，不在请求时遍历磁盘或加载完整清单。
 func ListOfficialContinents() ([]OfficialContinentSummary, error) {
-	continentsRoot := filepath.Join(ds.TerrainAssetsRoot(), "continents")
-	entries, err := os.ReadDir(continentsRoot)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return []OfficialContinentSummary{}, nil
-		}
+	var rows []terrain_domain.Continent
+	if err := domain.Db.Where("origin = ? AND status = ?", AssetOriginOfficial, "published").Order("id ASC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	results := make([]OfficialContinentSummary, 0, len(entries))
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
+	results := make([]OfficialContinentSummary, 0, len(rows))
+	for _, row := range rows {
+		summary := OfficialContinentSummary{ContinentId: strconv.FormatUint(row.Id, 10), Name: row.Name, Revision: row.Revision, ContentHash: row.ManifestHash}
+		if row.Code != nil {
+			summary.Code = *row.Code
 		}
-		cid := NormalizeContinentID(entry.Name())
-		if !IsValidContinentID(cid) {
-			continue
-		}
-		diskManifest, derr := readDiskContinentManifest(cid)
-		if derr != nil || diskManifest == nil || diskManifest.Origin != AssetOriginOfficial {
-			continue
-		}
-		name := strings.TrimSpace(diskManifest.Name)
-		if name == "" {
-			name = cid
-		}
-		summary := OfficialContinentSummary{
-			ContinentId:   cid,
-			Name:          name,
-			Revision:      diskManifest.Revision,
-			ContentHash:   diskManifest.ContentHash,
-			WorldTemplate: diskManifest.WorldTemplate,
-		}
-		if diskManifest.WorldTemplate != nil {
-			key := strings.TrimSpace(diskManifest.WorldTemplate.PackageDataKey)
-			if key == "" {
-				key = "world-template"
+		if row.WorldTemplateMetaJson != "" {
+			var meta struct {
+				ContinentWorldTemplateMeta
+				TemplateUrl string `json:"templateUrl"`
 			}
-			if dataItem, ok := diskManifest.Data[key]; ok {
-				summary.TemplateUrl = dataItem.Url
+			if err := json.Unmarshal([]byte(row.WorldTemplateMetaJson), &meta); err != nil {
+				return nil, err
 			}
+			summary.WorldTemplate = &meta.ContinentWorldTemplateMeta
+			summary.TemplateUrl = meta.TemplateUrl
 		}
 		results = append(results, summary)
 	}
 	return results, nil
 }
 
-// ListContinentClaimedLegacyIDs 汇总磁盘上所有大陆清单声明占用的历史旧 ID（用于将大陆私有资产从公共 AI 目录中隔离）。
-func ListContinentClaimedLegacyIDs() map[string]struct{} {
-	claimed := map[string]struct{}{}
-	continentsRoot := filepath.Join(ds.TerrainAssetsRoot(), "continents")
-	entries, err := os.ReadDir(continentsRoot)
-	if err != nil {
-		return claimed
+type cachedLegacyClaims struct {
+	signature string
+	ids       map[string]struct{}
+}
+
+type cachedFileDigest struct {
+	size    int64
+	modNano int64
+	sha256  string
+}
+
+var (
+	claimedLegacyMu    sync.RWMutex
+	claimedLegacyCache cachedLegacyClaims
+
+	continentFileDigestMu    sync.RWMutex
+	continentFileDigestCache = map[string]cachedFileDigest{}
+)
+
+func cachedFileSHA256(fullPath string, info os.FileInfo) (string, error) {
+	size := info.Size()
+	modNano := info.ModTime().UnixNano()
+	continentFileDigestMu.RLock()
+	if entry, ok := continentFileDigestCache[fullPath]; ok && entry.size == size && entry.modNano == modNano {
+		continentFileDigestMu.RUnlock()
+		return entry.sha256, nil
 	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
+	continentFileDigestMu.RUnlock()
+
+	f, err := os.Open(fullPath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	digest := hex.EncodeToString(h.Sum(nil))
+
+	continentFileDigestMu.Lock()
+	if len(continentFileDigestCache) > 4096 {
+		continentFileDigestCache = map[string]cachedFileDigest{}
+	}
+	continentFileDigestCache[fullPath] = cachedFileDigest{
+		size:    size,
+		modNano: modNano,
+		sha256:  digest,
+	}
+	continentFileDigestMu.Unlock()
+	return digest, nil
+}
+
+// 仅采集官方大陆清单声明的旧静态标识（带修订指纹缓存），防止官方专属旧资产进入 AI 公用目录，
+// 同时避免用户大陆数量增长或单个目录缺损拖垮全站目录接口。
+func ListContinentClaimedLegacyIDs() (map[string]struct{}, error) {
+	claimed := map[string]struct{}{}
+	if domain.Db == nil {
+		return claimed, nil
+	}
+	var rows []terrain_domain.Continent
+	if err := domain.Db.Select("id, revision, manifest_hash").
+		Where("origin = ? AND status <> 'deleted'", AssetOriginOfficial).
+		Order("id ASC").
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	var sigBuilder strings.Builder
+	for _, r := range rows {
+		fmt.Fprintf(&sigBuilder, "%d:%d:%s;", r.Id, r.Revision, r.ManifestHash)
+	}
+	signature := sigBuilder.String()
+	claimedLegacyMu.RLock()
+	if claimedLegacyCache.signature == signature && claimedLegacyCache.ids != nil {
+		for k := range claimedLegacyCache.ids {
+			claimed[k] = struct{}{}
 		}
-		cid := NormalizeContinentID(entry.Name())
-		if !IsValidContinentID(cid) {
-			continue
-		}
-		m, derr := readDiskContinentManifest(cid)
-		if derr != nil || m == nil {
-			continue
+		claimedLegacyMu.RUnlock()
+		return claimed, nil
+	}
+	claimedLegacyMu.RUnlock()
+
+	for _, r := range rows {
+		m, err := readDiskContinentManifest(r.Id)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				log.Printf("跳过缺失磁盘清单的官方大陆 %d: %v", r.Id, err)
+				continue
+			}
+			return nil, err
 		}
 		for _, pack := range m.Packs {
 			for _, item := range pack.Items {
@@ -517,53 +555,39 @@ func ListContinentClaimedLegacyIDs() map[string]struct{} {
 			}
 		}
 	}
-	return claimed
-}
-
-func isContinentPubliclyReadable(continentID string, callerUserID uint64) bool {
-	cid := NormalizeContinentID(continentID)
-	if diskManifest, err := readDiskContinentManifest(cid); err == nil && diskManifest != nil && diskManifest.Origin == AssetOriginOfficial {
-		return true
+	cachedCopy := make(map[string]struct{}, len(claimed))
+	for k := range claimed {
+		cachedCopy[k] = struct{}{}
 	}
-	if domain.Db == nil {
-		return false
-	}
-	// 1. 存在该大陆的已发布模板。
-	var pubTpl int64
-	if err := domain.Db.Model(&terrain_domain.Template{}).
-		Where("(id = ? OR theme_id = ?) AND status = ?", cid, cid, TemplateStatusPublished).
-		Count(&pubTpl).Error; err == nil && pubTpl > 0 {
-		return true
-	}
-	// 2. 存在该大陆归属的官方资产、公开资产或已被引用的资产。
-	var rows []terrain_domain.Asset
-	if err := domain.Db.Where("scope = ? AND owner_continent_id = ? AND status = ?",
-		AssetScopeContinent, cid, AssetStatusReady).
-		Limit(32).Find(&rows).Error; err == nil {
-		for _, r := range rows {
-			if IsAssetReadableByCaller(r, callerUserID) {
-				return true
-			}
-		}
-	}
-	return false
+	claimedLegacyMu.Lock()
+	claimedLegacyCache = cachedLegacyClaims{signature: signature, ids: cachedCopy}
+	claimedLegacyMu.Unlock()
+	return claimed, nil
 }
 
 // ResolveContinentFileAccess 校验并解析大陆私有空间目录内静态文件的安全分发凭据（经 Nginx X-Accel-Redirect 直出）。
 func ResolveContinentFileAccess(rawContinentID, rawRelPath, requestedVersion string, callerUserID uint64) (*AssetFileAccess, error) {
-	cid := NormalizeContinentID(rawContinentID)
-	if !IsValidContinentID(cid) {
-		return nil, bizerr.Parameter("大陆标识无效")
+	cid := rawContinentID
+	id, err := ParseContinentID(cid)
+	if err != nil {
+		return nil, err
 	}
-	cleaned := strings.TrimLeft(filepath.ToSlash(filepath.Clean("/"+strings.TrimSpace(rawRelPath))), "/")
-	if cleaned == "" || cleaned == "." || strings.Contains(cleaned, "..") || strings.HasSuffix(cleaned, ".tmp") {
+	row, err := readableContinent(id, callerUserID)
+	if err != nil {
+		return nil, err
+	}
+	cleaned := filepath.ToSlash(rawRelPath)
+	if !filepath.IsLocal(cleaned) || filepath.ToSlash(filepath.Clean(cleaned)) != cleaned || strings.ContainsAny(cleaned, "\\?#%\r\n") || strings.Contains(cleaned, "..") {
 		return nil, bizerr.Parameter("大陆资产路径无效")
+	}
+	if cleaned == "manifest.json" || strings.HasSuffix(cleaned, "/manifest.json") {
+		return nil, bizerr.Parameter("请通过大陆清单接口读取 manifest")
 	}
 	if !isAllowedContinentFileExt(cleaned) {
 		return nil, bizerr.Parameter("不允许访问的大陆资产文件类型")
 	}
 
-	rootDir := continentStorageRootDir(cid)
+	rootDir := continentStorageRootDir(id)
 	fullPath := filepath.Join(rootDir, filepath.FromSlash(cleaned))
 	absRoot, err := filepath.Abs(rootDir)
 	if err != nil {
@@ -577,38 +601,46 @@ func ResolveContinentFileAccess(rawContinentID, rawRelPath, requestedVersion str
 		return nil, bizerr.NotFound("大陆私有资产文件不存在")
 	}
 
-	// 权限校验：官方包（含磁盘 manifest.origin == official）或已发布/有引用/作者本人放行。
-	allowed := false
-	if diskManifest, derr := readDiskContinentManifest(cid); derr == nil && diskManifest != nil && diskManifest.Origin == AssetOriginOfficial {
-		allowed = true
+	// 允许运行根目录或其上级挂载路径包含符号链接，同时严格禁止大陆目录内部存在符号链接逃逸。
+	resolvedRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return nil, bizerr.NotFound("大陆资产目录不可用")
 	}
-	if !allowed {
-		allowed = isContinentPubliclyReadable(cid, callerUserID)
-	}
-	if !allowed {
-		return nil, bizerr.Forbidden("该大陆私有资产未公开")
+	resolvedTarget, err := filepath.EvalSymlinks(absTarget)
+	if err != nil || resolvedTarget != filepath.Join(resolvedRoot, filepath.FromSlash(cleaned)) {
+		return nil, bizerr.Parameter("大陆资产路径越界")
 	}
 
-	info, err := os.Stat(absTarget)
+	info, err := os.Stat(resolvedTarget)
 	if err != nil || info.IsDir() {
 		return nil, bizerr.NotFound("大陆私有资产文件不存在")
 	}
-	relURLPath := fmt.Sprintf("continents/%s/%s", cid, cleaned)
-	etag := fmt.Sprintf(`"continent-file-%s-%x-%x"`, cid, info.Size(), info.ModTime().UnixNano())
-	if requestedVersion != "" {
-		etag = fmt.Sprintf(`"continent-file-%s-%s"`, cid, requestedVersion)
+	fullHash, err := cachedFileSHA256(resolvedTarget, info)
+	if err != nil {
+		return nil, fmt.Errorf("计算大陆资产摘要失败: %w", err)
 	}
+	shortHash := fullHash[:16]
+	relURLPath := fmt.Sprintf("%s/%s", cid, cleaned)
+	// ETag 始终基于磁盘真实文件摘要，绝不信任客户端查询参数 ?v=，防止伪造 304 或缓存投毒。
+	etag := fmt.Sprintf(`"continent-file-%s-%s"`, cid, shortHash)
+	trimmedVersion := strings.TrimSpace(requestedVersion)
+	versionMatched := trimmedVersion != "" && (trimmedVersion == shortHash || trimmedVersion == fullHash)
 	cacheControl := "public, max-age=300"
-	if requestedVersion != "" {
+	if versionMatched {
 		cacheControl = "public, max-age=31536000, immutable"
 	}
+	if !publicContinent(row) {
+		cacheControl = "private, no-store"
+	}
+	_, prefix := resolveAssetStorageRoot(id)
 	return &AssetFileAccess{
-		AssetId:      cid + ":" + cleaned,
-		ContentHash:  requestedVersion,
-		MimeType:     detectContinentFileMimeType(cleaned),
-		ETag:         etag,
-		CacheControl: cacheControl,
-		RelURLPath:   relURLPath,
-		FullPath:     absTarget,
+		InternalPrefix: prefix,
+		AssetId:        cid + ":" + cleaned,
+		ContentHash:    shortHash,
+		MimeType:       detectContinentFileMimeType(cleaned),
+		ETag:           etag,
+		CacheControl:   cacheControl,
+		RelURLPath:     relURLPath,
+		FullPath:       resolvedTarget,
 	}, nil
 }

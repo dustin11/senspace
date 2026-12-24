@@ -22,6 +22,8 @@ type Template struct {
 	ExtentJson string `json:"-" gorm:"column:extent_json;type:varchar(128);not null"`
 	// DefaultMaterialId 为默认地表材质 ID。
 	DefaultMaterialId string `json:"defaultMaterialId" gorm:"column:default_material_id;type:varchar(64);not null;default:'grass'"`
+	// 大陆编号，纯外观模板为 0。
+	ContinentId uint64 `json:"continentId,string,omitempty" gorm:"not null;default:0;index:idx_pla_tpl_continent"`
 	// ThemeId 为关联主题标识（用于前端识别与视角聚焦）。
 	ThemeId string `json:"themeId" gorm:"column:theme_id;type:varchar(64);not null;default:''"`
 	// ActionLabel 为构建按钮文案。

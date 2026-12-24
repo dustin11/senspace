@@ -2,19 +2,25 @@ package d_util
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
+	"os"
+	"regexp"
 	"senspace/domain/active"
 	"senspace/domain/auth"
 	"senspace/domain/dev"
 	"senspace/domain/ds"
 	"senspace/domain/factory"
 	"senspace/domain/planet/address"
+	"senspace/domain/planet/planet"
 	"senspace/domain/planet/road"
 	"senspace/domain/planet/terrain"
 	"senspace/domain/sys"
 	"senspace/domain/task"
 	"senspace/pkg/setting"
+	"senspace/pkg/setting/consts"
+	"strconv"
 
 	_ "github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
@@ -43,6 +49,7 @@ var tables = []interface{}{
 func InitTable(db *gorm.DB) {
 	allTables := append([]interface{}{}, tables...)
 	allTables = append(allTables, factory.Tables()...)
+	allTables = append(allTables, planet.Tables()...)
 	allTables = append(allTables, address.Tables()...)
 	allTables = append(allTables, road.Tables()...)
 	allTables = append(allTables, terrain.Tables()...)
@@ -89,7 +96,104 @@ func InitTable(db *gorm.DB) {
 		log.Printf("ensure auto_increment ds_note failed: %v", err)
 	}
 
+	if err := EnsureUserAddrUniqueIndex(db); err != nil {
+		log.Fatal("初始化用户地址唯一索引失败: ", err)
+	}
+	if err := EnsurePlanetIDRanges(db); err != nil {
+		log.Fatal("初始化星球与大陆号段失败: ", err)
+	}
+	if err := SeedOfficialContinents(db); err != nil {
+		log.Fatal("初始化官方大陆失败: ", err)
+	}
+	if err := EnsurePlanetIDRanges(db); err != nil {
+		log.Fatal("复核星球与大陆号段失败: ", err)
+	}
 	factory.SeedBuiltinReleases(db)
+}
+
+// EnsureUserAddrUniqueIndex 确保新旧库 sys_user.addr 均具备唯一索引，防止并发首次登录破坏一用户一星球。
+func EnsureUserAddrUniqueIndex(db *gorm.DB) error {
+	var uniqueCount int64
+	if err := db.Raw(`
+		SELECT COUNT(DISTINCT INDEX_NAME)
+		FROM information_schema.STATISTICS
+		WHERE TABLE_SCHEMA = DATABASE()
+		  AND TABLE_NAME = 'sys_user'
+		  AND COLUMN_NAME = 'addr'
+		  AND NON_UNIQUE = 0
+		  AND SEQ_IN_INDEX = 1
+	`).Scan(&uniqueCount).Error; err != nil {
+		return fmt.Errorf("check sys_user.addr unique index failed: %w", err)
+	}
+	if uniqueCount > 0 {
+		return nil
+	}
+	var dupAddr string
+	var dupCount int64
+	err := db.Raw(`
+		SELECT LOWER(addr) AS addr, COUNT(*) AS cnt
+		FROM sys_user
+		GROUP BY LOWER(addr)
+		HAVING cnt > 1
+		LIMIT 1
+	`).Row().Scan(&dupAddr, &dupCount)
+	if err == nil && dupCount > 1 {
+		return fmt.Errorf("sys_user 存在重复钱包地址 %s（%d 条），请先清理后再创建唯一索引", dupAddr, dupCount)
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("check duplicate sys_user.addr failed: %w", err)
+	}
+	if err := db.Migrator().CreateIndex(&sys.User{}, "uk_sys_user_addr"); err != nil {
+		return fmt.Errorf("create sys_user.addr unique index failed: %w", err)
+	}
+	return nil
+}
+
+// 建表与一次性迁移共用号段下限，不重置已使用的编号。
+func EnsurePlanetIDRanges(db *gorm.DB) error {
+	for _, table := range []string{(planet.Planet{}).TableName(), (terrain.Continent{}).TableName()} {
+		if err := EnsureTableAutoIncrement(db, table, planet.UserIDStart); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// 首次登记并同步更高的官方发布修订，保留管理员维护的名称、状态与权限。
+func SeedOfficialContinents(db *gorm.DB) error {
+	row, err := ReadOfficialContinent()
+	env := setting.CurrentEnv()
+	if env == "" {
+		env = consts.Getenv()
+	}
+	if err != nil && (!errors.Is(err, os.ErrNotExist) || !consts.IsDevLikeEnv(env)) {
+		return err
+	}
+	var existing terrain.Continent
+	if err := db.Where("id = ?", row.Id).Attrs(row).FirstOrCreate(&existing).Error; err != nil {
+		return err
+	}
+	if existing.Origin != "official" || existing.OwnerPlanetId != 0 || existing.AuthorId != 0 || existing.Code == nil || *existing.Code != *row.Code {
+		return fmt.Errorf("官方大陆 %d 登记冲突", row.Id)
+	}
+	if row.ManifestHash == "" {
+		return nil
+	}
+	if err := ValidateOfficialRevision(existing, row); err != nil {
+		return err
+	}
+	if existing.Revision == row.Revision && existing.ManifestHash == row.ManifestHash {
+		return nil
+	}
+	result := db.Model(&existing).Where("revision = ? AND manifest_hash = ?", existing.Revision, existing.ManifestHash).
+		Select("revision", "manifest_hash", "storage_bytes", "world_template_meta_json").Updates(&row)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return fmt.Errorf("官方大陆登记已变化，请重新启动")
+	}
+	return nil
 }
 
 // dropUnusedPluginShareColumns 删除不再参与分享运行时的旧字段。
@@ -154,9 +258,30 @@ func migrateAuditTimeColumn(db *gorm.DB, table interface{}, tableName string, ol
 	return db.Migrator().DropColumn(table, oldColumn)
 }
 
+var showCreateAutoIncrementPattern = regexp.MustCompile(`AUTO_INCREMENT=(\d+)`)
+
 // EnsureTableAutoIncrement ensures the AUTO_INCREMENT for a MySQL table is at least start.
-// It's a no-op on DBs that don't support information_schema AUTO_INCREMENT.
+// 先查实际最大主键与 SHOW CREATE TABLE，规避 MySQL 8 information_schema 统计缓存导致每次重启重复执行 ALTER TABLE。
 func EnsureTableAutoIncrement(db *gorm.DB, table string, start int64) error {
+	var maxID sql.NullInt64
+	if err := db.Raw(fmt.Sprintf("SELECT MAX(`id`) FROM `%s`", table)).Row().Scan(&maxID); err == nil && maxID.Valid && maxID.Int64 >= start {
+		return nil
+	}
+
+	var tableName, createDDL string
+	if err := db.Raw(fmt.Sprintf("SHOW CREATE TABLE `%s`", table)).Row().Scan(&tableName, &createDDL); err == nil {
+		if m := showCreateAutoIncrementPattern.FindStringSubmatch(createDDL); len(m) == 2 {
+			if ai, perr := strconv.ParseInt(m[1], 10, 64); perr == nil && ai >= start {
+				return nil
+			}
+		}
+		sqlStr := fmt.Sprintf("ALTER TABLE `%s` AUTO_INCREMENT = %d", table, start)
+		if err := db.Exec(sqlStr).Error; err != nil {
+			return fmt.Errorf("set auto_increment failed: %w", err)
+		}
+		return nil
+	}
+
 	var ai sql.NullInt64
 	row := db.Raw(`
         SELECT AUTO_INCREMENT
@@ -169,7 +294,6 @@ func EnsureTableAutoIncrement(db *gorm.DB, table string, start int64) error {
 	}
 
 	if !ai.Valid || ai.Int64 < start {
-		// 有些 MySQL 语句不能使用占位符，这里直接把数字拼进去（表名用反引号转义）
 		sqlStr := fmt.Sprintf("ALTER TABLE `%s` AUTO_INCREMENT = %d", table, start)
 		if err := db.Exec(sqlStr).Error; err != nil {
 			return fmt.Errorf("set auto_increment failed: %w", err)

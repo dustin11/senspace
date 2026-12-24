@@ -54,7 +54,7 @@ func TestValidateAndExtractTerrainSpatialAddresses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("validate terrain spatial addresses: %v", err)
 	}
-	entries, err := extractTerrainSpatialAddresses(normalized)
+	entries, err := ExtractSpatialAddresses(normalized)
 	if err != nil {
 		t.Fatalf("extract terrain spatial addresses: %v", err)
 	}
@@ -180,9 +180,9 @@ func TestTerrainHeightFieldCellSizeOneAndDynamicContinentBounds(t *testing.T) {
 	if _, err := validateState(json.RawMessage(metric)); err != nil {
 		t.Fatalf("expected cellSize=1.1 terrain to pass validation, got %v", err)
 	}
-	entries, err := extractTerrainSpatialAddresses(normalized)
+	entries, err := ExtractSpatialAddresses(normalized)
 	if err != nil {
-		t.Fatalf("extractTerrainSpatialAddresses failed: %v", err)
+		t.Fatalf("ExtractSpatialAddresses failed: %v", err)
 	}
 	if len(entries) != 1 {
 		t.Fatalf("expected 1 continent entry, got %d", len(entries))

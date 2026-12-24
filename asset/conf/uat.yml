@@ -3,7 +3,7 @@ app:
   pagesize: 10
   jwtsecret: 233
   prefixurl: http://127.0.0.1:8000
-  runtimerootpath: runtime/
+  runtimerootpath: /usr/local/app/senspace/runtime/
   pluginSourceRoot: /usr/local/app/senspace/runtime/plugin-source
   pluginRuntimeRoot: /usr/local/app/senspace/runtime/plugin-runtime
   pluginBuilderImage: senspace/plugin-builder:latest

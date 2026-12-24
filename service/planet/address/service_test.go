@@ -13,12 +13,12 @@ func TestReconcileDomainAddresses_FullHierarchyAndPeerSync(t *testing.T) {
 	peerRoads := []address_domain.SpatialAddress{
 		{
 			Id:           1,
-			PlanetId:     10001,
+			PlanetId:     1001,
 			EntityKind:   address_domain.EntityKindRoad,
 			EntityUid:    "corridor-1",
 			ContinentUid: "plat-1",
 			Code:         "R001",
-			FullAddress:  "P10001/R001",
+			FullAddress:  "P1001/R001",
 			ShortCode:    "R001",
 			Name:         "枫叶大道",
 			SourceDomain: address_domain.SourceDomainRoad,
@@ -53,7 +53,7 @@ func TestReconcileDomainAddresses_FullHierarchyAndPeerSync(t *testing.T) {
 		},
 	}
 
-	plan, err := ReconcileDomainAddresses(10001, address_domain.SourceDomainTerrain, peerRoads, incoming, 42, now)
+	plan, err := ReconcileDomainAddresses(1001, address_domain.SourceDomainTerrain, peerRoads, incoming, 42, now)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -64,20 +64,20 @@ func TestReconcileDomainAddresses_FullHierarchyAndPeerSync(t *testing.T) {
 	for _, row := range plan.ToInsert {
 		byKind[row.EntityKind] = row
 	}
-	if got := byKind[address_domain.EntityKindContinent].FullAddress; got != "P10001/C01" {
+	if got := byKind[address_domain.EntityKindContinent].FullAddress; got != "P1001/C01" {
 		t.Fatalf("unexpected continent address: %s", got)
 	}
-	if got := byKind[address_domain.EntityKindBuilding].FullAddress; got != "P10001/C01/R001/B001" {
+	if got := byKind[address_domain.EntityKindBuilding].FullAddress; got != "P1001/C01/R001/B001" {
 		t.Fatalf("unexpected building address: %s", got)
 	}
-	if got := byKind[address_domain.EntityKindRoom].FullAddress; got != "P10001/C01/R001/B001/101" {
+	if got := byKind[address_domain.EntityKindRoom].FullAddress; got != "P1001/C01/R001/B001/101" {
 		t.Fatalf("unexpected room address: %s", got)
 	}
 	if got := byKind[address_domain.EntityKindRoom].ShortCode; got != "B001-101" {
 		t.Fatalf("unexpected room shortCode: %s", got)
 	}
-	// 跨域联动刷新：原道路缺少大陆号，现同步大陆后应把道路完整地址补为 P10001/C01/R001。
-	if len(plan.ToUpdate) != 1 || plan.ToUpdate[0].FullAddress != "P10001/C01/R001" {
+	// 跨域联动刷新：原道路缺少大陆号，现同步大陆后应把道路完整地址补为 P1001/C01/R001。
+	if len(plan.ToUpdate) != 1 || plan.ToUpdate[0].FullAddress != "P1001/C01/R001" {
 		t.Fatalf("expected road peer fullAddress update, got %+v", plan.ToUpdate)
 	}
 }
@@ -87,35 +87,35 @@ func TestReconcileDomainAddresses_NftLockAndDuplicateProtection(t *testing.T) {
 	existing := []address_domain.SpatialAddress{
 		{
 			Id:           10,
-			PlanetId:     10001,
+			PlanetId:     1001,
 			EntityKind:   address_domain.EntityKindBuilding,
 			EntityUid:    "asm-minted",
 			ContinentUid: "plat-1",
 			Code:         "B001",
-			FullAddress:  "P10001/C01/B001",
+			FullAddress:  "P1001/C01/B001",
 			ShortCode:    "B001",
 			Name:         "已铸造小屋",
 			SourceDomain: address_domain.SourceDomainTerrain,
 			Status:       address_domain.StatusActive,
 			NftLocked:    true,
-			NftTokenRef:  "nft:10001:1",
+			NftTokenRef:  "nft:1001:1",
 		},
 	}
 
 	// 删除已铸造 NFT 建筑必须被拦截。
-	if _, err := ReconcileDomainAddresses(10001, address_domain.SourceDomainTerrain, existing, nil, 1, now); err == nil {
+	if _, err := ReconcileDomainAddresses(1001, address_domain.SourceDomainTerrain, existing, nil, 1, now); err == nil {
 		t.Fatal("expected deleting nft-locked building to fail")
 	}
 
 	// 篡改已铸造 NFT 编号必须被拦截。
-	if _, err := ReconcileDomainAddresses(10001, address_domain.SourceDomainTerrain, existing, []SyncEntry{
+	if _, err := ReconcileDomainAddresses(1001, address_domain.SourceDomainTerrain, existing, []SyncEntry{
 		{EntityKind: address_domain.EntityKindBuilding, EntityUid: "asm-minted", ContinentUid: "plat-1", Code: "B009", Name: "改号"},
 	}, 1, now); err == nil {
 		t.Fatal("expected changing code of nft-locked building to fail")
 	}
 
 	// 保留编号仅改名称与坐标允许通过。
-	plan, err := ReconcileDomainAddresses(10001, address_domain.SourceDomainTerrain, existing, []SyncEntry{
+	plan, err := ReconcileDomainAddresses(1001, address_domain.SourceDomainTerrain, existing, []SyncEntry{
 		{EntityKind: address_domain.EntityKindBuilding, EntityUid: "asm-minted", ContinentUid: "plat-1", Code: "B001", Name: "翻新小屋", AnchorX: 12},
 	}, 1, now)
 	if err != nil {
@@ -126,7 +126,7 @@ func TestReconcileDomainAddresses_NftLockAndDuplicateProtection(t *testing.T) {
 	}
 
 	// 同级重复编号必须拒绝。
-	if _, err := ReconcileDomainAddresses(10001, address_domain.SourceDomainTerrain, nil, []SyncEntry{
+	if _, err := ReconcileDomainAddresses(1001, address_domain.SourceDomainTerrain, nil, []SyncEntry{
 		{EntityKind: address_domain.EntityKindBuilding, EntityUid: "a1", Code: "B001"},
 		{EntityKind: address_domain.EntityKindBuilding, EntityUid: "a2", Code: "b001"},
 	}, 1, now); err == nil {
@@ -139,12 +139,12 @@ func TestReconcileDomainAddresses_TwoPhaseUniqueCodeSwapAndShift(t *testing.T) {
 	existing := []address_domain.SpatialAddress{
 		{
 			Id:           42,
-			PlanetId:     10001,
+			PlanetId:     1001,
 			EntityKind:   address_domain.EntityKindBuilding,
 			EntityUid:    "twivp36n-g10",
 			ContinentUid: "plat-1",
 			Code:         "B031",
-			FullAddress:  "P10001/C01/B031",
+			FullAddress:  "P1001/C01/B031",
 			ShortCode:    "B031",
 			Name:         "西巷北塔",
 			SourceDomain: address_domain.SourceDomainTerrain,
@@ -152,12 +152,12 @@ func TestReconcileDomainAddresses_TwoPhaseUniqueCodeSwapAndShift(t *testing.T) {
 		},
 		{
 			Id:           51,
-			PlanetId:     10001,
+			PlanetId:     1001,
 			EntityKind:   address_domain.EntityKindBuilding,
 			EntityUid:    "twivp36n-g19",
 			ContinentUid: "plat-1",
 			Code:         "B042",
-			FullAddress:  "P10001/C01/B042",
+			FullAddress:  "P1001/C01/B042",
 			ShortCode:    "B042",
 			Name:         "村中风磨",
 			SourceDomain: address_domain.SourceDomainTerrain,
@@ -165,12 +165,12 @@ func TestReconcileDomainAddresses_TwoPhaseUniqueCodeSwapAndShift(t *testing.T) {
 		},
 		{
 			Id:           60,
-			PlanetId:     10001,
+			PlanetId:     1001,
 			EntityKind:   address_domain.EntityKindBuilding,
 			EntityUid:    "twivp36n-g20",
 			ContinentUid: "plat-1",
 			Code:         "B043",
-			FullAddress:  "P10001/C01/B043",
+			FullAddress:  "P1001/C01/B043",
 			ShortCode:    "B043",
 			Name:         "东岭木屋",
 			SourceDomain: address_domain.SourceDomainTerrain,
@@ -185,7 +185,7 @@ func TestReconcileDomainAddresses_TwoPhaseUniqueCodeSwapAndShift(t *testing.T) {
 		{EntityKind: address_domain.EntityKindBuilding, EntityUid: "twivp36n-g20", ContinentUid: "plat-1", Code: "B031", Name: "东岭木屋"},
 	}
 
-	plan, err := ReconcileDomainAddresses(10001, address_domain.SourceDomainTerrain, existing, incoming, 7, now)
+	plan, err := ReconcileDomainAddresses(1001, address_domain.SourceDomainTerrain, existing, incoming, 7, now)
 	if err != nil {
 		t.Fatalf("unexpected reconcile error: %v", err)
 	}

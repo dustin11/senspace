@@ -715,7 +715,7 @@ func TestMapRetiredBuildingDocument(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	packedResponse, err := terrainResponseWithObjects(mapDocument(terrain_domain.Document{
+	packedResponse, err := ResponseWithObjects(mapDocument(terrain_domain.Document{
 		SchemaVersion: currentSchemaVersion, Revision: 7, ContentHash: "old", StateJson: string(packed),
 	}))
 	if err != nil {
@@ -724,5 +724,44 @@ func TestMapRetiredBuildingDocument(t *testing.T) {
 	packedState, err := validateState(packedResponse.State)
 	if err != nil || string(packedState) != string(normalized) {
 		t.Fatalf("展开后的迁移结果有差异：%s (%v)", packedState, err)
+	}
+}
+
+// 旧档升级后仍可通过严格解码，跨端合并不会用旧客户端缺失的字段清掉安装版本。
+func TestTerrainInteriorRevision(t *testing.T) {
+	const source = `{
+		"platforms":[],
+		"objects":[
+			{"id":"a","kind":"object","presetId":"mountain-pine","variantSeed":42,"transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]}},
+			{"id":"b","kind":"object","presetId":"mountain-pine","variantSeed":43,"transform":{"position":[1,0,0],"rotation":[0,0,0],"scale":[1,1,1]}}
+		],
+		"assemblies":[{"id":"clock","kind":"assembly","name":"齿轮钟楼","memberIds":["a","b"],
+			"interiorRevision":{"bundleHash":"adb36ed104a1110b","fixtureHash":"25cadcc5f10b697e980a5ec0c738b4a0"},
+			"transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]}}]
+	}`
+	saved, err := validateState(json.RawMessage(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := decodeStoredTerrainState(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := loaded.Assemblies[0]
+	want := terrainInteriorRevision{BundleHash: "adb36ed104a1110b", FixtureHash: "25cadcc5f10b697e980a5ec0c738b4a0"}
+	if group.InteriorRevision == nil || *group.InteriorRevision != want {
+		t.Fatalf("室内版本未保留: %+v", group.InteriorRevision)
+	}
+	legacy := group
+	legacy.InteriorRevision = nil
+	legacy.Name = "我的钟楼"
+	merged := mergeTerrainAssembly(group, group, legacy)
+	if merged.Name != legacy.Name || merged.InteriorRevision == nil || *merged.InteriorRevision != want {
+		t.Fatalf("合并丢失版本或用户编辑: %+v", merged)
+	}
+	for _, field := range []string{want.BundleHash, want.FixtureHash} {
+		if _, err := validateState(json.RawMessage(strings.Replace(source, field, "bad", 1))); err == nil {
+			t.Fatalf("接受了无效的室内版本字段 %s", field)
+		}
 	}
 }

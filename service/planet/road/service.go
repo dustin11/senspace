@@ -16,10 +16,10 @@ import (
 	address_domain "senspace/domain/planet/address"
 	road_domain "senspace/domain/planet/road"
 	planet_surface "senspace/domain/planet/surface"
-	"senspace/domain/sys"
 	"senspace/pkg/app/security"
 	"senspace/pkg/bizerr"
 	address_service "senspace/service/planet/address"
+	planet_service "senspace/service/planet/planet"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -153,9 +153,11 @@ type roadEdge struct {
 	ElevationOffset float64        `json:"elevationOffset"`
 	Direction       string         `json:"direction"`
 	CenterLine      bool           `json:"centerLine,omitempty"`
+	DirectionArrows *bool          `json:"directionArrows,omitempty"` // 省略时沿用路面材质的默认值，显式关闭也要随道路保存。
 	SpeedLimit      float64        `json:"speedLimit"`
 	RouteModes      []string       `json:"routeModes"`
 	Fence           *roadFence     `json:"fence,omitempty"`
+	FenceTrimSide   *int           `json:"fenceTrimSide,omitempty"` // 沿建模方向，-1 只裁左侧，1 只裁右侧，省略时两侧共用范围。
 	FenceStartParam *float64       `json:"fenceStartParam,omitempty"`
 	FenceEndParam   *float64       `json:"fenceEndParam,omitempty"`
 }
@@ -221,21 +223,21 @@ func SavePublished(
 		return nil, fmt.Errorf("planet road db not initialized")
 	}
 	// 先校验星球归属再执行完整 JSON 校验，避免非主人账号消耗服务端资源。
-	if err := validateOwner(domain.Db, planetId, user.Id); err != nil {
+	if err := planet_service.AssertOwner(domain.Db, planetId, user.Id); err != nil {
 		return nil, err
 	}
 	normalizedState, err := validateState(request.State)
 	if err != nil {
 		return nil, err
 	}
-	spatialEntries, err := extractRoadSpatialAddresses(normalizedState)
+	spatialEntries, err := ExtractSpatialAddresses(normalizedState)
 	if err != nil {
 		return nil, fmt.Errorf("extract road spatial addresses: %w", err)
 	}
 
 	var saved road_domain.Document
 	err = domain.Db.Transaction(func(tx *gorm.DB) error {
-		if err := validateOwner(tx, planetId, user.Id); err != nil {
+		if err := planet_service.AssertOwner(tx, planetId, user.Id); err != nil {
 			return err
 		}
 		var current road_domain.Document
@@ -360,7 +362,7 @@ func RemovePlatformAnchorsTx(
 	if err := tx.Save(&document).Error; err != nil {
 		return err
 	}
-	spatialEntries, err := extractRoadSpatialAddresses(normalized)
+	spatialEntries, err := ExtractSpatialAddresses(normalized)
 	if err != nil {
 		return err
 	}
@@ -371,21 +373,6 @@ func RemovePlatformAnchorsTx(
 		spatialEntries,
 		userId,
 	)
-}
-
-// validateOwner 使用数据库中的真实星球归属验证发布权限。
-func validateOwner(tx *gorm.DB, planetId int, userId uint64) error {
-	var databaseUser sys.User
-	if err := tx.Select("id", "planet_id").First(&databaseUser, userId).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return bizerr.Unauthorized()
-		}
-		return err
-	}
-	if databaseUser.PlanetId != planetId {
-		return bizerr.Forbidden("只有星球主人可以保存道路")
-	}
-	return nil
 }
 
 // validateState 严格校验并压缩道路状态。
@@ -526,6 +513,9 @@ func validateRoadState(state *roadState) error {
 		}
 		if err := validateViaPoints(edge.ViaPoints); err != nil {
 			return err
+		}
+		if side := edge.FenceTrimSide; side != nil && (edge.Fence == nil || (*side != -1 && *side != 1)) {
+			return bizerr.Parameter("道路围栏开口侧无效")
 		}
 		if err := validateFenceParams(edge.FenceStartParam, edge.FenceEndParam); err != nil {
 			return err

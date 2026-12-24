@@ -31,6 +31,29 @@ func TestValidateState(t *testing.T) {
 		}
 	})
 
+	t.Run("preserves optional direction arrows", func(t *testing.T) {
+		// 省略时由材质决定，石路可以主动开启，柏油路也可以显式关闭。
+		for _, flag := range []string{"true", "false"} {
+			field := `"directionArrows":` + flag
+			raw := strings.Replace(string(valid), `"direction":"both"`, `"direction":"both",`+field, 1)
+			if flag == "true" {
+				raw = strings.Replace(raw, "asphalt", "trail-fieldstone", 1)
+			}
+			state, err := validateState(json.RawMessage(raw))
+			if err != nil || !strings.Contains(string(state), field) {
+				t.Fatalf("expected %s after save, got %s, %v", field, state, err)
+			}
+		}
+		state, err := validateState(valid)
+		if err != nil || strings.Contains(string(state), "directionArrows") {
+			t.Fatalf("changed default arrow setting: %s, %v", state, err)
+		}
+		invalid := strings.Replace(string(valid), `"direction":"both"`, `"direction":"both","directionArrows":"false"`, 1)
+		if _, err := validateState(json.RawMessage(invalid)); !bizerr.IsKind(err, bizerr.KindParameter) {
+			t.Fatalf("expected invalid arrow type to be rejected, got %v", err)
+		}
+	})
+
 	t.Run("compacts a valid graph", func(t *testing.T) {
 		state, err := validateState(valid)
 		if err != nil {
@@ -102,7 +125,7 @@ func TestValidateState(t *testing.T) {
 				"styleId":"asphalt","surfaceMode":"bridge","shoulderWidth":0.3,"maxGrade":0.35,"elevationOffset":0,
 				"direction":"both","speedLimit":8,"routeModes":["ground","air"],
 				"fence":{"modelId":"timber-rail","materialId":"wood"},
-				"fenceStartParam":0.15,"fenceEndParam":0.85
+				"fenceTrimSide":1,"fenceStartParam":0.15,"fenceEndParam":0.85
 			}],
 			"hubs":[{
 				"id":"hub-1",
@@ -115,9 +138,15 @@ func TestValidateState(t *testing.T) {
 		if err != nil {
 			t.Fatalf("validate v5 road state: %v", err)
 		}
-		for _, want := range []string{`"viaPoints"`, `"fenceStartParam":0.15`, `"fenceEndParam":0.85`, `"hubs"`, `"kind":"hub"`} {
+		for _, want := range []string{`"viaPoints"`, `"fenceTrimSide":1`, `"fenceStartParam":0.15`, `"fenceEndParam":0.85`, `"hubs"`, `"kind":"hub"`} {
 			if !strings.Contains(string(state), want) {
 				t.Fatalf("expected %s in normalized v5 state, got %s", want, state)
+			}
+		}
+		for _, side := range []string{"-1", "0", "2"} {
+			_, err := validateState(json.RawMessage(strings.Replace(string(raw), `"fenceTrimSide":1`, `"fenceTrimSide":`+side, 1)))
+			if (side == "-1" && err != nil) || (side != "-1" && !bizerr.IsKind(err, bizerr.KindParameter)) {
+				t.Fatalf("unexpected fence side %s validation result: %v", side, err)
 			}
 		}
 	})

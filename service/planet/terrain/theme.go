@@ -136,6 +136,9 @@ func validateTerrainPlatformGroundPigment(pigment *terrainPlatformGroundPigment)
 	if pigment == nil {
 		return nil
 	}
+	pigment.PigmentTexture = normalizeSurfaceMaterialID(pigment.PigmentTexture)
+	pigment.BankStoneTexture = normalizeSurfaceMaterialID(pigment.BankStoneTexture)
+	pigment.TargetMaterialId = normalizeSurfaceMaterialID(pigment.TargetMaterialId)
 	if !validTerrainThemeAssetKey.MatchString(pigment.PigmentTexture) {
 		return bizerr.Parameter("地形彩绘地表贴图标识无效")
 	}

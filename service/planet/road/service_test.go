@@ -37,7 +37,7 @@ func TestValidateState(t *testing.T) {
 			field := `"directionArrows":` + flag
 			raw := strings.Replace(string(valid), `"direction":"both"`, `"direction":"both",`+field, 1)
 			if flag == "true" {
-				raw = strings.Replace(raw, "asphalt", "trail-fieldstone", 1)
+				raw = strings.Replace(raw, "asphalt", "g:t:fieldstone", 1)
 			}
 			state, err := validateState(json.RawMessage(raw))
 			if err != nil || !strings.Contains(string(state), field) {

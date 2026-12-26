@@ -55,6 +55,7 @@ func normalizeForMerge(state *terrainState) {
 	}
 	for i := range state.Objects {
 		o := &state.Objects[i]
+		o.PresetId = normalizeObjectPresetID(o.PresetId)
 		if o.MaterialId != "" {
 			o.MaterialId = normalizeSurfaceMaterialID(o.MaterialId)
 		}

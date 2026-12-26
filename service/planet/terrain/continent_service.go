@@ -28,8 +28,8 @@ import (
 
 const (
 	// 单星球配额包含归档大陆，避免反复归档绕过限制。
-	maxPlanetContinents     = 32
-	maxPlanetContinentBytes = 1 << 30
+	maxPlanetContinents     = 10
+	maxPlanetContinentBytes = 300 << 20
 
 	continentRefCacheTTL = 15 * time.Second
 )
@@ -86,11 +86,14 @@ type CreateContinentRequest struct {
 	Origin string `json:"origin"` // user 或 ai
 }
 
-// 部分更新不接受编号、归属或磁盘路径。
+// 部分更新不接受编号、归属或磁盘路径；支持同步声明世界模板摘要、菜单分组和地名译名，使在线/AI 大陆与官方包对等。
 type UpdateContinentRequest struct {
-	Name       *string `json:"name"`       // 展示名
-	Visibility *string `json:"visibility"` // private 或 public
-	Status     *string `json:"status"`     // draft、published 或 archived
+	Name          *string                          `json:"name"`                    // 展示名
+	Visibility    *string                          `json:"visibility"`              // private 或 public
+	Status        *string                          `json:"status"`                  // draft、published 或 archived
+	WorldTemplate *ContinentWorldTemplateMeta      `json:"worldTemplate,omitempty"` // 世界模板投放元数据
+	PaletteGroups *[]ContinentPaletteGroupManifest `json:"paletteGroups,omitempty"` // 大陆建造菜单分组
+	SignNames     *map[string]string               `json:"signNames,omitempty"`     // 地名英文译名表
 }
 
 func validContinentName(name string) bool {
@@ -410,6 +413,21 @@ func UpdateContinentMeta(id uint64, req UpdateContinentRequest, user *security.J
 		if !validContinentName(row.Name) || (row.Visibility != "public" && row.Visibility != "private") || (row.Status != "draft" && row.Status != "archived" && row.Status != "published") {
 			return bizerr.Parameter("大陆名称、可见性或状态无效")
 		}
+		if req.WorldTemplate != nil || req.PaletteGroups != nil || req.SignNames != nil {
+			if row.Status == "archived" {
+				return bizerr.Forbidden("已归档大陆不可修改清单元数据")
+			}
+			if err := validateUserContinentManifestPatch(row.Id, req); err != nil {
+				return err
+			}
+			if req.WorldTemplate != nil {
+				encoded, merr := json.Marshal(req.WorldTemplate)
+				if merr != nil {
+					return bizerr.Parameter("世界模板元数据序列化失败")
+				}
+				row.WorldTemplateMetaJson = string(encoded)
+			}
+		}
 		if wasReadable && (row.Visibility == AssetVisibilityPrivate || row.Status == "draft") {
 			referenced, err := hasContinentReferences(tx, id)
 			if err != nil {
@@ -426,9 +444,118 @@ func UpdateContinentMeta(id uint64, req UpdateContinentRequest, user *security.J
 		return tx.Save(row).Error
 	})
 	if err == nil {
+		if req.WorldTemplate != nil || req.PaletteGroups != nil || req.SignNames != nil {
+			if werr := writeUserContinentManifestMeta(updated, req); werr != nil {
+				log.Printf("写入大陆 %d 磁盘清单元数据失败: %v", id, werr)
+				return nil, werr
+			}
+		}
 		InvalidateContinentReferenceCache(id)
 	}
 	return updated, err
+}
+
+func validateUserContinentManifestPatch(continentID uint64, req UpdateContinentRequest) error {
+	cid := strconv.FormatUint(continentID, 10)
+	if wt := req.WorldTemplate; wt != nil {
+		if strings.TrimSpace(wt.Label) == "" || utf8.RuneCountInString(wt.Label) > 64 ||
+			strings.TrimSpace(wt.ActionLabel) == "" || utf8.RuneCountInString(wt.ActionLabel) > 128 ||
+			utf8.RuneCountInString(wt.FocusLabel) > 64 ||
+			strings.TrimSpace(wt.DefaultMaterialId) == "" || utf8.RuneCountInString(wt.DefaultMaterialId) > 64 ||
+			wt.Extent[0] <= 0 || wt.Extent[0] > 4096 || wt.Extent[1] <= 0 || wt.Extent[1] > 4096 || wt.Extent[2] <= 0 || wt.Extent[2] > 4096 {
+			return bizerr.Parameter("世界模板元数据无效")
+		}
+		if wt.PackageDataKey != "" && !terrainAssetSlugPattern.MatchString(wt.PackageDataKey) {
+			return bizerr.Parameter("世界模板数据包键无效")
+		}
+	}
+	if req.PaletteGroups != nil {
+		if len(*req.PaletteGroups) > 24 {
+			return bizerr.Parameter("建造菜单分组过多")
+		}
+		for _, g := range *req.PaletteGroups {
+			if strings.TrimSpace(g.Label) == "" || utf8.RuneCountInString(g.Label) > 64 || len(g.Items) > 128 {
+				return bizerr.Parameter("建造菜单分组配置无效")
+			}
+			for _, item := range g.Items {
+				if strings.TrimSpace(item.Label) == "" || utf8.RuneCountInString(item.Label) > 64 {
+					return bizerr.Parameter("建造菜单项名称无效")
+				}
+				wantKind := "model"
+				if item.Construction {
+					wantKind = "building"
+				}
+				if owner, kind, slug, ok := ParseContinentAssetID(item.Id); ok {
+					if owner != cid || kind != wantKind || !terrainAssetSlugPattern.MatchString(slug) {
+						return bizerr.Parameter("建造菜单项资产编号与大陆或类型不符")
+					}
+				} else if !terrainAssetSlugPattern.MatchString(item.Id) {
+					return bizerr.Parameter("建造菜单项资产编号无效")
+				}
+			}
+		}
+	}
+	if req.SignNames != nil {
+		if len(*req.SignNames) > 1024 {
+			return bizerr.Parameter("地名译名表条目过多")
+		}
+		for k, v := range *req.SignNames {
+			if strings.TrimSpace(k) == "" || utf8.RuneCountInString(k) > 80 || strings.TrimSpace(v) == "" || utf8.RuneCountInString(v) > 120 {
+				return bizerr.Parameter("地名译名条目无效")
+			}
+		}
+	}
+	return nil
+}
+
+func writeUserContinentManifestMeta(row *terrain_domain.Continent, req UpdateContinentRequest) error {
+	manifestPath := filepath.Join(continentStorageRootDir(row.Id), "manifest.json")
+	var m ContinentAssetManifest
+	if raw, err := os.ReadFile(manifestPath); err == nil {
+		_ = json.Unmarshal(raw, &m)
+	}
+	m.SchemaVersion = ContinentManifestSchemaVersion
+	m.ContinentId = strconv.FormatUint(row.Id, 10)
+	m.Name = row.Name
+	m.Origin = row.Origin
+	m.Revision = row.Revision
+	if m.Packs == nil {
+		m.Packs = map[string]ContinentKitPackManifest{}
+	}
+	if m.Models == nil {
+		m.Models = map[string]ContinentSingleModelManifest{}
+	}
+	if m.Materials == nil {
+		m.Materials = map[string]ContinentMaterialManifest{}
+	}
+	if m.Data == nil {
+		m.Data = map[string]ContinentDataManifest{}
+	}
+	if req.WorldTemplate != nil {
+		wt := *req.WorldTemplate
+		if wt.PackageDataKey == "" {
+			wt.PackageDataKey = "world-template"
+		}
+		m.WorldTemplate = &wt
+	}
+	if req.PaletteGroups != nil {
+		m.PaletteGroups = *req.PaletteGroups
+	}
+	if req.SignNames != nil {
+		m.SignNames = *req.SignNames
+	}
+	encoded, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(manifestPath), 0755); err != nil {
+		return err
+	}
+	tmp := manifestPath + ".tmp"
+	if err := os.WriteFile(tmp, append(encoded, '\n'), 0644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, manifestPath)
 }
 
 // 仅向作者展示引用目标，未公开的模板不返回内容。
@@ -445,7 +572,7 @@ const themeReferenceSQL = "LOCATE('\"theme\"', state_json) > 0 AND JSON_SEARCH(s
 func continentReferences(tx *gorm.DB, id uint64) (*ContinentReferences, error) {
 	result := &ContinentReferences{PlanetIds: []string{}, TemplateIds: []string{}, Action: "deleted"}
 	var refs []terrain_domain.AssetRef
-	if err := tx.Distinct("ref_type", "ref_id").Where("asset_id LIKE ?", fmt.Sprintf("continent:%d:%%", id)).Find(&refs).Error; err != nil {
+	if err := tx.Distinct("ref_type", "ref_id").Where("(asset_id LIKE ? OR asset_id LIKE ?)", fmt.Sprintf("c%d:%%", id), fmt.Sprintf("continent:%d:%%", id)).Find(&refs).Error; err != nil {
 		return nil, err
 	}
 	if err := tx.Model(&terrain_domain.Document{}).Where(themeReferenceSQL, strconv.FormatUint(id, 10)).Pluck("planet_id", &result.PlanetIds).Error; err != nil {
@@ -495,7 +622,7 @@ func GetContinentReferences(id uint64, user *security.JwtUser) (*ContinentRefere
 // 除动态资产引用外，纯主题平台、模板与已晋升公用资产也会依赖大陆包，与 continentReferences 口径一致。
 func hasContinentReferences(tx *gorm.DB, id uint64) (bool, error) {
 	var count int64
-	if err := tx.Model(&terrain_domain.AssetRef{}).Where("asset_id LIKE ?", fmt.Sprintf("continent:%d:%%", id)).Count(&count).Error; err != nil || count > 0 {
+	if err := tx.Model(&terrain_domain.AssetRef{}).Where("(asset_id LIKE ? OR asset_id LIKE ?)", fmt.Sprintf("c%d:%%", id), fmt.Sprintf("continent:%d:%%", id)).Count(&count).Error; err != nil || count > 0 {
 		return count > 0, err
 	}
 	if err := tx.Model(&terrain_domain.Template{}).Where("continent_id = ?", id).Count(&count).Error; err != nil || count > 0 {

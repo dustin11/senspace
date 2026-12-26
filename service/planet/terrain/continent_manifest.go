@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"senspace/domain/planet/assetkey"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,9 +30,32 @@ type ContinentInteractionAnchor struct {
 	LocalPosition [3]float64 `json:"localPosition"`
 }
 
+// AnimalBinding 的 a 表示动物，bh 表示行为。RigKey 和 SoundKey 是本包 data 字典中的本地名。
+type AnimalBinding struct {
+	Id                     string            `json:"id"`
+	BehaviorId             string            `json:"behaviorId"`
+	Driver                 string            `json:"driver"`
+	RigKey                 string            `json:"rigKey"`
+	SoundKey               string            `json:"soundKey"`
+	LegacyStorageKeyPrefix string            `json:"legacyStorageKeyPrefix,omitempty"`
+	Habitat                map[string]string `json:"habitat"`
+}
+type ModelDoorway struct {
+	Suffix       string     `json:"suffix"`
+	LocalPoint   [3]float64 `json:"localPoint"`
+	LocalOutward [3]float64 `json:"localOutward"`
+	LocalWidth   float64    `json:"localWidth"`
+}
+
 // ContinentKitItemManifest 描述多节点 Kit GLB 内单个逻辑部件的局部安装原点、尺寸、三档偏移与声明式渲染元数据。
 type ContinentKitItemManifest struct {
+	TextureSetId           string                                `json:"textureSetId,omitempty"`
+	PartTextureSetIds      map[string]string                     `json:"partTextureSetIds,omitempty"`
+	Doorways               []ModelDoorway                        `json:"doorways,omitempty"`
+	DeckSides              int                                   `json:"deckSides,omitempty"`
+	Animal                 *AnimalBinding                        `json:"animal,omitempty"`
 	Id                     string                                `json:"id,omitempty"` // 规范模型编号
+	MeshNodeName           string                                `json:"meshNodeName,omitempty"`
 	LegacyId               string                                `json:"legacyId,omitempty"`
 	Parts                  []string                              `json:"parts,omitempty"`
 	Origin                 [3]float64                            `json:"origin"`
@@ -42,6 +66,7 @@ type ContinentKitItemManifest struct {
 	DisableBatching        bool                                  `json:"disableBatching,omitempty"`
 	CustomShader           string                                `json:"customShader,omitempty"`
 	WindFoliage            bool                                  `json:"windFoliage,omitempty"`
+	SmallDrivingClutter    bool                                  `json:"smallDrivingClutter,omitempty"`
 	IndoorPlant            bool                                  `json:"indoorPlant,omitempty"`
 	LodSwitchDistance      *float64                              `json:"lodSwitchDistance,omitempty"`
 	FocusAsPlatformSurface bool                                  `json:"focusAsPlatformSurface,omitempty"`
@@ -76,23 +101,26 @@ type ContinentSingleModelManifest struct {
 
 // ContinentMaterialManifest 描述大陆私有 PBR 材质（支持 basecolor + 可选 normal/roughness 打包 KTX2 与声明式着色标记）。
 type ContinentMaterialManifest struct {
-	Id                 string   `json:"id"`
-	LegacyTextureSet   string   `json:"legacyTextureSet,omitempty"`
-	LegacyAssetDir     string   `json:"legacyAssetDir,omitempty"`
-	Name               string   `json:"name,omitempty"`
-	Format             string   `json:"format"`
-	ContentHash        string   `json:"contentHash,omitempty"`
-	BaseColorUrl       string   `json:"baseColorUrl"`
-	Ktx2Url            string   `json:"ktx2Url,omitempty"`
-	NormalUrl          string   `json:"normalUrl,omitempty"`
-	NormalHash         string   `json:"normalHash,omitempty"` // 法线独立版本摘要
-	NormalFormat       string   `json:"normalFormat,omitempty"`
-	Repeat             bool     `json:"repeat"`
-	Roughness          float64  `json:"roughness"`
-	RoughnessStorage   string   `json:"roughnessStorage,omitempty"`
-	BaseColorHex       string   `json:"baseColorHex,omitempty"`
-	ShaderEffect       string   `json:"shaderEffect,omitempty"`
-	PolygonOffsetUnits *float64 `json:"polygonOffsetUnits,omitempty"`
+	TileSize           float64   `json:"tileSize,omitempty"`
+	AtlasSize          float64   `json:"atlasSize,omitempty"` // UV 原始画幅（像素）
+	GlowRange          []float64 `json:"glowRange,omitempty"` // 归一化发光区间
+	Id                 string    `json:"id"`
+	LegacyTextureSet   string    `json:"legacyTextureSet,omitempty"`
+	LegacyAssetDir     string    `json:"legacyAssetDir,omitempty"`
+	Name               string    `json:"name,omitempty"`
+	Format             string    `json:"format"`
+	ContentHash        string    `json:"contentHash,omitempty"`
+	BaseColorUrl       string    `json:"baseColorUrl"`
+	Ktx2Url            string    `json:"ktx2Url,omitempty"`
+	NormalUrl          string    `json:"normalUrl,omitempty"`
+	NormalHash         string    `json:"normalHash,omitempty"` // 法线独立版本摘要
+	NormalFormat       string    `json:"normalFormat,omitempty"`
+	Repeat             bool      `json:"repeat"`
+	Roughness          float64   `json:"roughness"`
+	RoughnessStorage   string    `json:"roughnessStorage,omitempty"`
+	BaseColorHex       string    `json:"baseColorHex,omitempty"`
+	ShaderEffect       string    `json:"shaderEffect,omitempty"`
+	PolygonOffsetUnits *float64  `json:"polygonOffsetUnits,omitempty"`
 }
 
 // ContinentDataManifest 描述大陆私有辅助二进制或 JSON 文件（如叶冠紧凑点云 .bin 与自定义碰撞数据）。
@@ -140,6 +168,8 @@ type OfficialContinentSummary struct {
 }
 
 // ContinentAssetManifest 为单个大陆空间的自包含私有资产总清单（官方与用户自建大陆统一采用此协议）。
+// 局部字典中的资源用 cN:类型:局部名，N 为大陆编号。p 模型包、m 模型、t 纹理、b 建筑，
+// a 动物、bh 行为，d 数据、e 环境、co 碰撞、an 动画、s 音频、pv 预览。
 type ContinentAssetManifest struct {
 	Code          string                                  `json:"code,omitempty"` // 业务短码
 	SchemaVersion int                                     `json:"schemaVersion"`
@@ -156,6 +186,7 @@ type ContinentAssetManifest struct {
 	Materials     map[string]ContinentMaterialManifest    `json:"materials"`
 	Data          map[string]ContinentDataManifest        `json:"data"`
 	PaletteGroups []ContinentPaletteGroupManifest         `json:"paletteGroups,omitempty"`
+	SignNames     map[string]string                       `json:"signNames,omitempty"`
 }
 
 // BuildContinentFileURL 返回大陆私有空间内静态资产文件的公开访问 URL（后端鉴权后由 Nginx X-Accel-Redirect 零拷贝直出）。
@@ -182,6 +213,8 @@ func detectContinentFileMimeType(relPath string) string {
 		return "image/jpeg"
 	case ".json":
 		return "application/json; charset=utf-8"
+	case ".mp3":
+		return "audio/mpeg"
 	case ".bin":
 		return "application/octet-stream"
 	default:
@@ -191,11 +224,96 @@ func detectContinentFileMimeType(relPath string) string {
 
 func isAllowedContinentFileExt(relPath string) bool {
 	switch strings.ToLower(filepath.Ext(relPath)) {
-	case ".glb", ".ktx2", ".png", ".webp", ".jpg", ".jpeg", ".json", ".bin":
+	case ".glb", ".ktx2", ".png", ".webp", ".jpg", ".jpeg", ".json", ".bin", ".mp3":
 		return true
 	default:
 		return false
 	}
+}
+
+// 清单字典以本地名作索引，所有对外 ID 均携带作用域和类型，禁止覆盖别的大陆。
+func normalizeManifestKeys(m *ContinentAssetManifest) error {
+	cid := m.ContinentId
+	seen := map[string]bool{}
+	local := func(raw, kind string) string {
+		if owner, k, slug, ok := ParseContinentAssetID(raw); ok {
+			if owner != cid || kind != k {
+				return ""
+			}
+			if kind != "pack" {
+				return assetkey.Canonical(raw)
+			}
+			raw = slug
+		}
+		return BuildContinentAssetID(cid, kind, raw)
+	}
+	declare := func(id *string, kind, slug string) error {
+		expected := BuildContinentAssetID(cid, kind, slug)
+		if expected == "" || seen[expected] || (*id != "" && local(*id, kind) != expected) {
+			return fmt.Errorf("大陆资源重复或归属不符 %q / %q", expected, *id)
+		}
+		*id = expected
+		seen[expected] = true
+		return nil
+	}
+	for key, p := range m.Packs {
+		if p.PackId == "" {
+			p.PackId = key
+		}
+		p.PackId = local(p.PackId, "pack")
+		if p.PackId == "" || seen[p.PackId] {
+			return fmt.Errorf("大陆模型包编号无效 %q", key)
+		}
+		seen[p.PackId] = true
+		for slug, item := range p.Items {
+			if err := declare(&item.Id, "model", slug); err != nil {
+				return err
+			}
+			p.Items[slug] = item
+		}
+		m.Packs[key] = p
+	}
+	for slug, item := range m.Models {
+		if err := declare(&item.Id, "model", slug); err != nil {
+			return err
+		}
+		m.Models[slug] = item
+	}
+	for slug, item := range m.Materials {
+		if err := declare(&item.Id, "tex", slug); err != nil {
+			return err
+		}
+		m.Materials[slug] = item
+	}
+	for slug, item := range m.Data {
+		_, kind, _, ok := ParseContinentAssetID(item.Id)
+		if !ok {
+			kind = "data"
+		}
+		switch kind {
+		case "data", "sound", "environment", "collision", "preview", "animation", "behavior", "animal":
+		default:
+			return fmt.Errorf("辅助资源类型错误 %q", slug)
+		}
+		if err := declare(&item.Id, kind, slug); err != nil {
+			return err
+		}
+		m.Data[slug] = item
+	}
+	for _, group := range m.PaletteGroups {
+		for i, item := range group.Items {
+			kind := "model"
+			if item.Construction {
+				kind = "building"
+			}
+			id := local(item.Id, kind)
+			if id == "" || (!item.Construction && !seen[id]) {
+				return fmt.Errorf("无效菜单项 %q", item.Id)
+			}
+			group.Items[i].Id = id
+		}
+	}
+	return nil
 }
 
 func readDiskContinentManifest(id uint64) (*ContinentAssetManifest, error) {
@@ -363,14 +481,24 @@ func GetContinentManifest(rawContinentID string, callerUserID uint64) (*Continen
 				}
 				if row.MetaJson != "" {
 					var extra struct {
-						LegacyTextureSet string `json:"legacyTextureSet"`
-						LegacyAssetDir   string `json:"legacyAssetDir"`
-						RoughnessStorage string `json:"roughnessStorage"`
+						LegacyTextureSet   string    `json:"legacyTextureSet"`
+						LegacyAssetDir     string    `json:"legacyAssetDir"`
+						RoughnessStorage   string    `json:"roughnessStorage"`
+						TileSize           float64   `json:"tileSize"`
+						AtlasSize          float64   `json:"atlasSize"`
+						GlowRange          []float64 `json:"glowRange"`
+						ShaderEffect       string    `json:"shaderEffect"`
+						PolygonOffsetUnits *float64  `json:"polygonOffsetUnits"`
 					}
 					if json.Unmarshal([]byte(row.MetaJson), &extra) == nil {
 						mat.LegacyTextureSet = extra.LegacyTextureSet
 						mat.LegacyAssetDir = extra.LegacyAssetDir
 						mat.RoughnessStorage = extra.RoughnessStorage
+						mat.TileSize = extra.TileSize
+						mat.AtlasSize = extra.AtlasSize
+						mat.GlowRange = extra.GlowRange
+						mat.ShaderEffect = extra.ShaderEffect
+						mat.PolygonOffsetUnits = extra.PolygonOffsetUnits
 					}
 				}
 				manifest.Materials[slug] = mat
@@ -392,6 +520,9 @@ func GetContinentManifest(rawContinentID string, callerUserID uint64) (*Continen
 				manifest.Data[slug] = item
 			}
 		}
+	}
+	if err := normalizeManifestKeys(manifest); err != nil {
+		return nil, "", err
 	}
 	// 官方大陆无 DB 覆写且登记名称与磁盘包一致时，直接沿用主表 manifest_hash，确保与 /official 摘要完全一致。
 	if row.Origin == AssetOriginOfficial && row.ManifestHash != "" && dbRowCount == 0 && row.Name == diskName {

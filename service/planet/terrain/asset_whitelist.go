@@ -2,8 +2,8 @@ package terrain
 
 import (
 	"encoding/json"
-	"fmt"
 	"regexp"
+	"senspace/domain/planet/assetkey"
 	"senspace/pkg/bizerr"
 	"strconv"
 	"strings"
@@ -17,11 +17,11 @@ import (
 
 const (
 	// DynamicModelPresetPrefix 为公用动态模型预设标识前缀，避免与内置目录冲突。
-	DynamicModelPresetPrefix = "dyn-model:"
+	DynamicModelPresetPrefix = assetkey.SharedModelPrefix
 	// DynamicTextureMaterialPrefix 为公用动态地表/物件贴图材质标识前缀。
-	DynamicTextureMaterialPrefix = "dyn-tex:"
-	// ContinentAssetPrefix 为大陆私有资产作用域前缀：continent:<continentId>:(model|tex|pack|data):<slug>。
-	ContinentAssetPrefix = "continent:"
+	DynamicTextureMaterialPrefix = assetkey.SharedTexturePrefix
+	// ContinentAssetPrefix 为大陆私有资产作用域前缀：c<continentId>:<类型简写>:<slug>。
+	ContinentAssetPrefix = "c"
 
 	AssetKindModel   = "model"
 	AssetKindTexture = "texture"
@@ -44,11 +44,9 @@ const (
 
 var terrainAssetSlugPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,47}$`)
 
-var continentIDPattern = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
-
 // 只接受规范十进制字符串。1000 是官方和自增号段间的保留值。
 func IsValidContinentID(id string) bool {
-	return id != "1000" && continentIDPattern.MatchString(id)
+	return assetkey.ValidID(id)
 }
 
 // 在协议边界校验后再转为无符号主键，禁止别名、前导零和空白。
@@ -66,55 +64,35 @@ func optionalContinentID(id uint64) string {
 	return strconv.FormatUint(id, 10)
 }
 
-// BuildContinentAssetID 构造标准大陆私有资产标识（continent:<continentId>:(model|tex|pack|data):<slug>）。
+// BuildContinentAssetID 构造标准大陆私有资产标识（c<continentId>:<类型简写>:<slug>）。
 func BuildContinentAssetID(continentID, assetType, slug string) string {
-	cid := continentID
-	return fmt.Sprintf("%s%s:%s:%s", ContinentAssetPrefix, cid, assetType, strings.TrimSpace(slug))
+	return assetkey.Build("c"+continentID, assetType, strings.TrimSpace(slug))
 }
 
-// ParseContinentAssetID 解析大陆私有资产标识（continent:<continentId>:(model|tex|pack|data):<slug>）。
+// ParseContinentAssetID 只读兼容历史长键。
 func ParseContinentAssetID(id string) (continentID, assetType, slug string, ok bool) {
-	if !strings.HasPrefix(id, ContinentAssetPrefix) {
-		return "", "", "", false
-	}
-	rest := strings.TrimPrefix(id, ContinentAssetPrefix)
-	parts := strings.Split(rest, ":")
-	if len(parts) != 3 {
-		return "", "", "", false
-	}
-	cid := parts[0]
-	assetType = parts[1]
-	slug = parts[2]
-	if !IsValidContinentID(cid) || !terrainAssetSlugPattern.MatchString(slug) {
-		return "", "", "", false
-	}
-	switch assetType {
-	case "model", "tex", "pack", "data":
-		return cid, assetType, slug, true
-	default:
-		return "", "", "", false
-	}
+	return assetkey.ParseContinent(id)
 }
 
-// IsContinentModelPresetID 判断是否为合法格式的大陆私有模型标识（continent:<id>:model:<slug>）。
+// IsContinentModelPresetID 判断是否为合法格式的大陆私有模型标识（c<id>:m:<slug>）。
 func IsContinentModelPresetID(id string) bool {
 	_, assetType, _, ok := ParseContinentAssetID(id)
 	return ok && assetType == "model"
 }
 
-// IsContinentTextureMaterialID 判断是否为合法格式的大陆私有贴图标识（continent:<id>:tex:<slug>）。
+// IsContinentTextureMaterialID 判断是否为合法格式的大陆私有贴图标识（c<id>:t:<slug>）。
 func IsContinentTextureMaterialID(id string) bool {
 	_, assetType, _, ok := ParseContinentAssetID(id)
 	return ok && assetType == "tex"
 }
 
-// IsContinentPackAssetID 判断是否为合法格式的大陆多节点 Kit 包标识（continent:<id>:pack:<slug>）。
+// IsContinentPackAssetID 判断是否为合法格式的大陆多节点 Kit 包标识（c<id>:p:<slug>）。
 func IsContinentPackAssetID(id string) bool {
 	_, assetType, _, ok := ParseContinentAssetID(id)
 	return ok && assetType == "pack"
 }
 
-// IsContinentDataAssetID 判断是否为合法格式的大陆私有辅助数据标识（continent:<id>:data:<slug>）。
+// IsContinentDataAssetID 判断是否为合法格式的大陆私有辅助数据标识（c<id>:d:<slug>）。
 func IsContinentDataAssetID(id string) bool {
 	_, assetType, _, ok := ParseContinentAssetID(id)
 	return ok && assetType == "data"
@@ -131,11 +109,7 @@ func IsAnyDynamicTerrainAssetID(id string) bool {
 
 // NormalizeAnyDynamicAssetID 规范化动态或大陆私有资产 ID。
 func NormalizeAnyDynamicAssetID(id string) string {
-	trimmed := strings.TrimSpace(id)
-	if cid, assetType, slug, ok := ParseContinentAssetID(trimmed); ok {
-		return BuildContinentAssetID(cid, assetType, slug)
-	}
-	return trimmed
+	return assetkey.Canonical(strings.TrimSpace(id))
 }
 
 type cachedAssetValidity struct {
@@ -150,16 +124,18 @@ var (
 	dynamicAssetExistsLookup = lookupDynamicAssetReadyFromDB
 )
 
-// IsDynamicModelPresetID 判断是否为合法格式的动态模型预设标识（dyn-model:<slug>）。
+// IsDynamicModelPresetID 判断是否为合法格式的动态模型预设标识（g:dm:<slug>）。
 func IsDynamicModelPresetID(id string) bool {
+	id = assetkey.Canonical(id)
 	if !strings.HasPrefix(id, DynamicModelPresetPrefix) {
 		return false
 	}
 	return terrainAssetSlugPattern.MatchString(strings.TrimPrefix(id, DynamicModelPresetPrefix))
 }
 
-// IsDynamicTextureMaterialID 判断是否为合法格式的动态贴图材质标识（dyn-tex:<slug>）。
+// IsDynamicTextureMaterialID 判断是否为合法格式的动态贴图材质标识（g:dt:<slug>）。
 func IsDynamicTextureMaterialID(id string) bool {
+	id = assetkey.Canonical(id)
 	if !strings.HasPrefix(id, DynamicTextureMaterialPrefix) {
 		return false
 	}
@@ -182,7 +158,7 @@ func lookupDynamicAssetReadyFromDB(id, kind string) bool {
 	if domain.Db != nil {
 		var count int64
 		err := domain.Db.Model(&terrain_domain.Asset{}).
-			Where("id = ? AND kind = ? AND status = ?", normalized, kind, AssetStatusReady).
+			Where("id IN ? AND kind = ? AND status = ?", assetkey.ReadIDs(normalized), kind, AssetStatusReady).
 			Count(&count).Error
 		if err == nil && count > 0 {
 			return true
@@ -208,7 +184,7 @@ func lookupDynamicAssetReadyFromDB(id, kind string) bool {
 			}
 		}
 	}
-	// 兼容离线/官方导出至磁盘目录的大陆清单（如 1/manifest.json），允许规范 continent:<id>:* ID 直接通过校验。
+	// 兼容离线/官方导出至磁盘目录的大陆清单（如 1/manifest.json），允许规范 cN:* ID 直接通过校验。
 	if cid, assetType, slug, ok := ParseContinentAssetID(normalized); ok {
 		id, err := ParseContinentID(cid)
 		if err != nil {
@@ -273,6 +249,14 @@ func isDynamicAssetReady(id, kind string) bool {
 	}
 	dynamicWhitelistMu.Unlock()
 	return valid
+}
+
+// 迁移旧模型名后仍需按大陆清单验证，不将模型加入公用白名单。
+func normalizeObjectPresetID(id string) string {
+	if prefix, slug, ok := strings.Cut(id, "-"); ok && (prefix == "storybook" || prefix == "fairytale") {
+		return "c1:m:" + slug
+	}
+	return assetkey.Canonical(id)
 }
 
 // IsAllowedObjectPresetID 校验物件预设：先查内置静态目录（零数据库开销），再按需校验公用动态模型与大陆私有模型。

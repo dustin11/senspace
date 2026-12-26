@@ -96,7 +96,7 @@ var coreReusableRocks = []string{
 }
 
 // GetAITerrainCatalog 面向 AI 生成工作流返回精简、权威的公用资产复用目录与指定大陆私有清单。
-// 默认自动排除童话大陆专属（storybook-*）预设与材质，确保新大陆与官方大陆资产彻底隔离。
+// 仅列出共享目录中的资源，童话大陆专属模型和贴图通过大陆清单加载。
 func GetAITerrainCatalog(rawContinentID string, callerUserID uint64) (*AITerrainCatalogResponse, error) {
 	cid := rawContinentID
 	if cid != "" && !IsValidContinentID(cid) {
@@ -207,11 +207,11 @@ func GetAITerrainCatalog(rawContinentID string, callerUserID uint64) (*AITerrain
 		NamingConventions: map[string]string{
 			"sharedModel":      DynamicModelPresetPrefix + "<slug>",
 			"sharedTexture":    DynamicTextureMaterialPrefix + "<slug>",
-			"continentExample": "continent:1001:model:oasis-arch",
-			"continentModel":   "continent:<continentId>:model:<slug>",
-			"continentTexture": "continent:<continentId>:tex:<slug>",
-			"continentPack":    "continent:<continentId>:pack:<slug>",
-			"continentData":    "continent:<continentId>:data:<slug>",
+			"continentExample": "c1001:m:oasis-arch",
+			"continentModel":   "c<continentId>:m:<slug>",
+			"continentTexture": "c<continentId>:t:<slug>",
+			"continentPack":    "c<continentId>:p:<slug>",
+			"continentData":    "c<continentId>:d:<slug>",
 		},
 		Limits: AITerrainLimits{
 			MaxStateBytes:           maxStateBytes,

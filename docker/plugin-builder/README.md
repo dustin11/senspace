@@ -8,13 +8,14 @@ docker build -f senspace/docker/plugin-builder/Dockerfile -t senspace/plugin-bui
 
 镜像先安装前端锁定依赖并执行 `yarn prepare:display-prebuilder`，再将生成工具复制到运行阶段。部署脚本和 ldev 共用此流程，Docker 缓存负责复用未变化的构建步骤。
 
-构建阶段使用以下五个前端脚本。最终阶段只接收生成工具，需要的共享运行时代码已打包在工具中。
+构建阶段使用以下前端脚本与性能门禁配置。最终阶段只接收生成工具，需要的共享运行时代码与静态渲染门禁已打包在工具中。
 
 - `prepare-display-prebuilder.mjs` 打包生成工具。
 - `resource-program-build.mjs` 生成载具公共程序、地面和飞行控制器，提供与内置插件一致的导入规则。
 - `builtin-artifact-build-plugin.mjs` 生成时替换浏览器产物索引，避免依赖已有产物。
 - `plugin-prebuild-source.mjs` 静态识别插件入口的 `prebuild()`。
 - `plugin-artifact-compression.mjs` 生成程序和显示资源的 gzip、Brotli 分发副本。
+- `audit-plugin-render-budget.mjs` 与 `plugin-render-budget.test.json` 在 `prebuild()` 产出显示包后即时执行静态渲染性能门禁，存在 `ERROR` 级硬违规时以 `RENDER_BUDGET_GATE_FAILED` 阻断发布并输出结构化修复明细（不写入 `runtime-manifest.json`）。
 
 ## 载具发布包
 

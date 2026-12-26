@@ -161,14 +161,32 @@ func EnsurePlanetIDRanges(db *gorm.DB) error {
 
 // 首次登记并同步更高的官方发布修订，保留管理员维护的名称、状态与权限。
 func SeedOfficialContinents(db *gorm.DB) error {
-	row, err := ReadOfficialContinent()
+	rows, err := ReadOfficialContinents(ds.TerrainContinentsRoot())
 	env := setting.CurrentEnv()
 	if env == "" {
 		env = consts.Getenv()
 	}
-	if err != nil && (!errors.Is(err, os.ErrNotExist) || !consts.IsDevLikeEnv(env)) {
+	if err != nil && (!os.IsNotExist(err) || !consts.IsDevLikeEnv(env)) {
 		return err
 	}
+	if len(rows) == 0 {
+		if !consts.IsDevLikeEnv(env) {
+			return fmt.Errorf("未安装官方大陆包")
+		}
+		// 本地开发环境下尚未导出任何官方大陆包时，允许主服务空大陆零依赖启动。
+		return nil
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		for _, row := range rows {
+			if err := seedOfficialContinent(tx, row); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func seedOfficialContinent(db *gorm.DB, row terrain.Continent) error {
 	var existing terrain.Continent
 	if err := db.Where("id = ?", row.Id).Attrs(row).FirstOrCreate(&existing).Error; err != nil {
 		return err

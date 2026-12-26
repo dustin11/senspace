@@ -75,12 +75,56 @@ type terrainShapeSection struct {
 	OffsetZ float64 `json:"offsetZ"` // 中心纵深偏移。
 }
 
+// 展台承托面上声明的单个插件展品槽位（通用数据驱动）。
+type terrainShowcaseSlot struct {
+	Plugin    string   `json:"plugin"`
+	OffsetX   *float64 `json:"offsetX,omitempty"`
+	Width     float64  `json:"width"`
+	Height    float64  `json:"height"`
+	Depth     float64  `json:"depth"`
+	Yaw       *float64 `json:"yaw,omitempty"`
+	Pitch     *float64 `json:"pitch,omitempty"`
+	BackInset *float64 `json:"backInset,omitempty"`
+}
+
+// 步踏互动音乐盘声明式配置。
+type terrainMusicalDial struct {
+	Radius         float64   `json:"radius"`
+	Orbit          float64   `json:"orbit"`
+	KeyRadius      float64   `json:"keyRadius"`
+	Tones          []float64 `json:"tones"`
+	BaseHz         *float64  `json:"baseHz,omitempty"`
+	FaceTextureKey string    `json:"faceTextureKey,omitempty"`
+	LitTextureKey  string    `json:"litTextureKey,omitempty"`
+}
+
+// 贴附在物件局部坐标的静态铺装网格。
+type terrainSurfaceOverlayMesh struct {
+	Positions []float64 `json:"positions"`
+	UVs       []float64 `json:"uvs"`
+	Indices   []int     `json:"indices"`
+}
+
+// 贴附于地形部件上方的静态铺装叠加层声明。
+type terrainSurfaceOverlay struct {
+	TextureKey         string                    `json:"textureKey"`
+	Mesh               terrainSurfaceOverlayMesh `json:"mesh"`
+	PolygonOffsetUnits *float64                  `json:"polygonOffsetUnits,omitempty"`
+	AnchorObjectID     string                    `json:"anchorObjectId,omitempty"`
+	AnchorOffset       []float64                 `json:"anchorOffset,omitempty"`
+}
+
 // 形状源定义与有界高级造型描述。
 type terrainShape struct {
 	// 指针区分无好运匣与已暂停的空奖池，每件奖品单独按万分之一判定。
-	Starbell       *map[string]int        `json:"starbell,omitempty"`
-	StarbellPrices map[string]int         `json:"starbellPrices,omitempty"`
-	RoomID         string                 `json:"roomId,omitempty"`
+	Starbell        *map[string]int        `json:"starbell,omitempty"`
+	StarbellPrices  map[string]int         `json:"starbellPrices,omitempty"`
+	SupportObjectID string                 `json:"supportObjectId,omitempty"`
+	RoomShell       bool                   `json:"roomShell,omitempty"`
+	Showcase        []terrainShowcaseSlot  `json:"showcase,omitempty"`
+	MusicalDial     *terrainMusicalDial    `json:"musicalDial,omitempty"`
+	SurfaceOverlay  *terrainSurfaceOverlay `json:"surfaceOverlay,omitempty"`
+	RoomID          string                 `json:"roomId,omitempty"`
 	Rooms          *terrainRoomLayout     `json:"rooms,omitempty"`
 	LOD            *terrainShapeLOD       `json:"lod,omitempty"`
 	Rig            *terrainShapeRig       `json:"rig,omitempty"`
@@ -131,7 +175,14 @@ type terrainShapeMesh struct {
 	Indices   []int     `json:"indices"`
 }
 
-var shapeColorPattern = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+var (
+	shapeColorPattern     = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+	showcasePluginPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,63}$`)
+)
+
+func finiteRange(v, minVal, maxVal float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= minVal && v <= maxVal
+}
 
 // 参数范围与前端生成器一致；未列出的字段拒绝进入存档。
 var shapeParameterRanges = map[string][2]float64{
@@ -231,6 +282,76 @@ func validateTerrainShapeDepth(id string, shape *terrainShape, depth int, budget
 		for prize, price := range shape.StarbellPrices {
 			if !validPrize(prize) || price < 0 || price > 999999 {
 				return bizerr.Parameter("好运匣参考价无效")
+			}
+		}
+	}
+	if len(shape.SupportObjectID) > 128 || hasDisallowedControlOrBidi(shape.SupportObjectID) {
+		return bizerr.Parameter("承托对象编号无效")
+	}
+	if len(shape.Showcase) > 0 {
+		if len(shape.Showcase) > 8 {
+			return bizerr.Parameter("展台槽位数量超限")
+		}
+		for _, slot := range shape.Showcase {
+			if !showcasePluginPattern.MatchString(slot.Plugin) ||
+				!finiteRange(slot.Width, 0.001, 20) ||
+				!finiteRange(slot.Height, 0.001, 20) ||
+				!finiteRange(slot.Depth, 0.001, 20) ||
+				(slot.OffsetX != nil && !finiteRange(*slot.OffsetX, -20, 20)) ||
+				(slot.Yaw != nil && !finiteRange(*slot.Yaw, -math.Pi*4, math.Pi*4)) ||
+				(slot.Pitch != nil && !finiteRange(*slot.Pitch, -math.Pi*4, math.Pi*4)) ||
+				(slot.BackInset != nil && !finiteRange(*slot.BackInset, -10, 10)) {
+				return bizerr.Parameter("展台槽位参数无效")
+			}
+		}
+	}
+	if dial := shape.MusicalDial; dial != nil {
+		if depth != 0 ||
+			!finiteRange(dial.Radius, 0.2, 50) ||
+			!finiteRange(dial.Orbit, 0.001, dial.Radius) ||
+			!finiteRange(dial.KeyRadius, 0.05, dial.Radius) ||
+			len(dial.Tones) == 0 || len(dial.Tones) > 36 ||
+			(dial.BaseHz != nil && !finiteRange(*dial.BaseHz, 20, 4000)) ||
+			len(dial.FaceTextureKey) > 160 || hasDisallowedControlOrBidi(dial.FaceTextureKey) ||
+			len(dial.LitTextureKey) > 160 || hasDisallowedControlOrBidi(dial.LitTextureKey) {
+			return bizerr.Parameter("音乐步盘配置无效")
+		}
+		for _, tone := range dial.Tones {
+			if !finiteRange(tone, -72, 72) {
+				return bizerr.Parameter("音乐步盘音高无效")
+			}
+		}
+	}
+	if ov := shape.SurfaceOverlay; ov != nil {
+		if depth != 0 ||
+			strings.TrimSpace(ov.TextureKey) == "" || len(ov.TextureKey) > 160 || hasDisallowedControlOrBidi(ov.TextureKey) ||
+			len(ov.Mesh.Positions) < 9 || len(ov.Mesh.Positions) > 3000 || len(ov.Mesh.Positions)%3 != 0 ||
+			len(ov.Mesh.UVs) != (len(ov.Mesh.Positions)/3)*2 ||
+			len(ov.Mesh.Indices) < 3 || len(ov.Mesh.Indices) > 6000 || len(ov.Mesh.Indices)%3 != 0 ||
+			(ov.PolygonOffsetUnits != nil && !finiteRange(*ov.PolygonOffsetUnits, -32, 32)) ||
+			len(ov.AnchorObjectID) > 128 || hasDisallowedControlOrBidi(ov.AnchorObjectID) ||
+			(len(ov.AnchorOffset) != 0 && len(ov.AnchorOffset) != 3) {
+			return bizerr.Parameter("表面铺装叠加层配置无效")
+		}
+		for _, v := range ov.Mesh.Positions {
+			if !finiteRange(v, -200, 200) {
+				return bizerr.Parameter("表面铺装叠加层顶点无效")
+			}
+		}
+		for _, v := range ov.Mesh.UVs {
+			if !finiteRange(v, -100, 100) {
+				return bizerr.Parameter("表面铺装叠加层 UV 无效")
+			}
+		}
+		vertCount := len(ov.Mesh.Positions) / 3
+		for _, idx := range ov.Mesh.Indices {
+			if idx < 0 || idx >= vertCount {
+				return bizerr.Parameter("表面铺装叠加层索引越界")
+			}
+		}
+		for _, v := range ov.AnchorOffset {
+			if !finiteRange(v, -200, 200) {
+				return bizerr.Parameter("表面铺装叠加层锚点偏移无效")
 			}
 		}
 	}

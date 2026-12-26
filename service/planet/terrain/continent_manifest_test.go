@@ -33,7 +33,7 @@ func TestContinentNamingAndScopedAssetIDs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cid, assetType, slug, ok := ParseContinentAssetID("continent:1001:tex:red-dunes")
+	cid, assetType, slug, ok := ParseContinentAssetID("c1001:t:red-dunes")
 	if !ok || cid != "1001" || assetType != "tex" || slug != "red-dunes" {
 		t.Fatalf("unexpected parse result: cid=%q type=%q slug=%q ok=%v", cid, assetType, slug, ok)
 	}
@@ -42,33 +42,78 @@ func TestContinentNamingAndScopedAssetIDs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NormalizeScopedAssetID failed: %v", err)
 	}
-	if fullID != "continent:1001:model:oasis-arch" || normSlug != "oasis-arch" || scope != AssetScopeContinent || ownerCID != "1001" {
+	if fullID != "c1001:m:oasis-arch" || normSlug != "oasis-arch" || scope != AssetScopeContinent || ownerCID != "1001" {
 		t.Fatalf("unexpected scoped asset: full=%q slug=%q scope=%q owner=%q", fullID, normSlug, scope, ownerCID)
+	}
+
+	// 验证在线大陆辅助资产支持音频、骨骼动画、预览图、碰撞与环境数据包子键。
+	for _, tc := range []struct {
+		id       string
+		raw      []byte
+		wantFmt  string
+		wantMime string
+	}{
+		{id: "c1001:s:desert-wind", raw: []byte{'I', 'D', '3', 3, 0, 0, 0, 0, 0, 0}, wantFmt: "mp3", wantMime: "audio/mpeg"},
+		{id: "c1001:co:collisions", raw: []byte(`{"schemaVersion":1,"continentId":"1001"}`), wantFmt: "json", wantMime: "application/json; charset=utf-8"},
+		{id: "c1001:e:world-template", raw: []byte(`{"schemaVersion":1,"id":"1001"}`), wantFmt: "json", wantMime: "application/json; charset=utf-8"},
+	} {
+		gotID, _, gotScope, gotCID, nerr := NormalizeScopedAssetID(tc.id, AssetKindData, AssetScopeContinent, "1001")
+		if nerr != nil || gotID != tc.id || gotScope != AssetScopeContinent || gotCID != "1001" {
+			t.Fatalf("NormalizeScopedAssetID(%s) = (%q,%q,%q,%v)", tc.id, gotID, gotScope, gotCID, nerr)
+		}
+		fmtName, mime, derr := detectDataAssetFormat(tc.raw, gotID)
+		if derr != nil || fmtName != tc.wantFmt || mime != tc.wantMime {
+			t.Fatalf("detectDataAssetFormat(%s) = (%q,%q,%v)", tc.id, fmtName, mime, derr)
+		}
+	}
+	if _, _, derr := detectDataAssetFormat([]byte("not-mp3"), "c1001:s:bad-audio"); derr == nil {
+		t.Fatal("非法 MP3 音频应被拒绝")
+	}
+	// 验证用户/AI 大陆世界模板、菜单分组和地名译名校验。
+	goodMeta := UpdateContinentRequest{
+		WorldTemplate: &ContinentWorldTemplateMeta{
+			Label: "沙漠大陆", ActionLabel: "构建沙漠大陆", Extent: [3]float64{128, 1, 128}, DefaultMaterialId: "sand", PackageDataKey: "world-template",
+		},
+		PaletteGroups: &[]ContinentPaletteGroupManifest{
+			{Label: "沙漠建筑", Items: []ContinentPaletteItemManifest{{Id: "c1001:b:oasis-hall", Label: "绿洲大厅", Construction: true}}},
+		},
+		SignNames: &map[string]string{"绿洲大厅": "Oasis Hall"},
+	}
+	if verr := validateUserContinentManifestPatch(1001, goodMeta); verr != nil {
+		t.Fatalf("合法用户大陆元数据被误拒: %v", verr)
+	}
+	badCrossContinent := UpdateContinentRequest{
+		PaletteGroups: &[]ContinentPaletteGroupManifest{
+			{Label: "越权菜单", Items: []ContinentPaletteItemManifest{{Id: "c1:b:clock", Label: "跨大陆引用", Construction: true}}},
+		},
+	}
+	if verr := validateUserContinentManifestPatch(1001, badCrossContinent); verr == nil {
+		t.Fatal("跨大陆菜单项应被拒绝")
 	}
 }
 
 func TestExtractReferencedAssetIDs_SharedAndContinentScoped(t *testing.T) {
 	raw := []byte(`{
 		"platforms": [{
-			"materialId": "continent:1:tex:pasture",
+			"materialId": "c1:t:pasture",
 			"surfaceBlend": {
-				"base": "dyn-tex:shared-sand",
-				"steep": { "materialId": "continent:1001:tex:red-cliff" }
+				"base": "g:dt:shared-sand",
+				"steep": { "materialId": "c1001:t:red-cliff" }
 			}
 		}],
 		"objects": [
-			{ "presetId": "continent:1:model:clock-face" },
-			{ "presetId": "continent:1001:model:oasis-arch", "materialId": "dyn-tex:shared-sand" },
+			{ "presetId": "c1:m:clock-face" },
+			{ "presetId": "c1001:m:oasis-arch", "materialId": "g:dt:shared-sand" },
 			{ "presetId": "rock" }
 		]
 	}`)
 	ids := ExtractReferencedAssetIDsFromTerrainJSON(raw)
 	want := []string{
-		"continent:1001:model:oasis-arch",
-		"continent:1001:tex:red-cliff",
-		"continent:1:model:clock-face",
-		"continent:1:tex:pasture",
-		"dyn-tex:shared-sand",
+		"c1001:m:oasis-arch",
+		"c1001:t:red-cliff",
+		"c1:m:clock-face",
+		"c1:t:pasture",
+		"g:dt:shared-sand",
 	}
 	if len(ids) != len(want) {
 		t.Fatalf("expected %v, got %v", want, ids)
@@ -123,7 +168,7 @@ func TestContinentManifestAndFileAccess_FairytaleAndSecondContinentIsolation(t *
 				LodHashes: [3]string{"h0", "h1", "h2"},
 				Items: map[string]ContinentKitItemManifest{
 					"clock-face": {
-						LegacyId:   "storybook-clock-face",
+						LegacyId:   "fairytale-clock-face",
 						Origin:     [3]float64{0, -1, 0},
 						Size:       [3]float64{2, 2, 0.2},
 						LodOffsets: [][3]float64{{0, 0, 0}, {0, 0, 0}, {0, 0, 0}},
@@ -134,8 +179,8 @@ func TestContinentManifestAndFileAccess_FairytaleAndSecondContinentIsolation(t *
 		},
 		Materials: map[string]ContinentMaterialManifest{
 			"pasture": {
-				Id:               "continent:1:tex:pasture",
-				LegacyTextureSet: "ground-storybook-pasture",
+				Id:               "c1:t:pasture",
+				LegacyTextureSet: "ground-fairytale-pasture",
 				Format:           "ktx2",
 				ContentHash:      "mhash",
 				BaseColorUrl:     "materials/pasture/basecolor.ktx2",
@@ -192,7 +237,7 @@ func TestContinentManifestAndFileAccess_FairytaleAndSecondContinentIsolation(t *
 		Revision:      1,
 		Models: map[string]ContinentSingleModelManifest{
 			"oasis-arch": {
-				Id:          "continent:1001:model:oasis-arch",
+				Id:          "c1001:m:oasis-arch",
 				Name:        "绿洲石拱",
 				Format:      "glb",
 				ContentHash: "dh1",
@@ -252,7 +297,7 @@ func TestNormalizeScopedAssetID_SupportsDataAndPack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected continent data asset to succeed, got %v", err)
 	}
-	if fullID != "continent:1002:data:scatter-table" || slug != "scatter-table" || scope != AssetScopeContinent || cid != "1002" {
+	if fullID != "c1002:d:scatter-table" || slug != "scatter-table" || scope != AssetScopeContinent || cid != "1002" {
 		t.Fatalf("unexpected data asset result: %s %s %s %s", fullID, slug, scope, cid)
 	}
 
@@ -260,11 +305,11 @@ func TestNormalizeScopedAssetID_SupportsDataAndPack(t *testing.T) {
 		t.Fatalf("expected shared data asset to be rejected")
 	}
 
-	packID, packSlug, packScope, packCid, err := NormalizeScopedAssetID("continent:1002:pack:oasis-kit", AssetKindModel, "", "")
+	packID, packSlug, packScope, packCid, err := NormalizeScopedAssetID("c1002:p:oasis-kit", AssetKindModel, "", "")
 	if err != nil {
 		t.Fatalf("expected continent pack model ID to succeed, got %v", err)
 	}
-	if packID != "continent:1002:pack:oasis-kit" || packSlug != "oasis-kit" || packScope != AssetScopeContinent || packCid != "1002" {
+	if packID != "c1002:p:oasis-kit" || packSlug != "oasis-kit" || packScope != AssetScopeContinent || packCid != "1002" {
 		t.Fatalf("unexpected pack asset result: %s %s %s %s", packID, packSlug, packScope, packCid)
 	}
 }
@@ -291,7 +336,7 @@ func TestAITerrainCatalog_ExcludesStorybookAndIncludesContinentPrivate(t *testin
 		Revision:      1,
 		Models: map[string]ContinentSingleModelManifest{
 			"obelisk": {
-				Id:          "continent:1002:model:obelisk",
+				Id:          "c1002:m:obelisk",
 				Name:        "方尖碑",
 				Format:      "glb",
 				ContentHash: "h1",
@@ -312,19 +357,19 @@ func TestAITerrainCatalog_ExcludesStorybookAndIncludesContinentPrivate(t *testin
 		t.Fatalf("unexpected catalog header/primitives: %+v", catalog)
 	}
 	for _, mat := range catalog.BuiltinMaterials {
-		if strings.HasPrefix(mat, "storybook-") {
+		if strings.HasPrefix(mat, "fairytale-") && mat != "g:t:limewash" && mat != "g:t:oakwood" && mat != "g:t:lightwood" {
 			t.Fatalf("expected fairytale-private material %q to be excluded from core AI catalog", mat)
 		}
 	}
 	for _, plant := range catalog.BuiltinPlants {
-		if strings.HasPrefix(plant, "storybook-") {
+		if strings.HasPrefix(plant, "fairytale-") {
 			t.Fatalf("expected fairytale-private plant %q to be excluded from core AI catalog", plant)
 		}
 	}
 	if catalog.ContinentPrivateAssets == nil || catalog.ContinentPrivateAssets.ContinentId != "1002" {
 		t.Fatalf("expected 1002 private manifest in catalog, got %+v", catalog.ContinentPrivateAssets)
 	}
-	if !IsAllowedObjectPresetID("continent:1002:model:obelisk") {
+	if !IsAllowedObjectPresetID("c1002:m:obelisk") {
 		t.Fatalf("expected disk continent manifest model ID to pass backend whitelist")
 	}
 }
@@ -459,5 +504,77 @@ func TestGetContinentManifest_OfficialPreservesRegisteredContentHash(t *testing.
 	}
 	if m.ContentHash != registeredHash || etag != `"continent-manifest-1-r4-`+registeredHash+`"` {
 		t.Fatalf("official manifest contentHash mismatch: hash=%q etag=%q", m.ContentHash, etag)
+	}
+}
+
+func TestFairytaleAssetScopeAndLegacyReferences(t *testing.T) {
+	legacy := "storybook" + "-"
+	for id := range terrainObjectPresetIds {
+		if strings.HasPrefix(id, "fairytale-") || strings.HasPrefix(id, legacy) || IsContinentModelPresetID(id) {
+			t.Fatalf("大陆模型误入公共白名单 %q", id)
+		}
+	}
+	if !retiredBuildingPresetIds[legacy+"ridges"] {
+		t.Fatal("不能识别旧存档中的退役山体")
+	}
+	if got := normalizeObjectPresetID(legacy + "valley-cat"); got != "c1:m:valley-cat" {
+		t.Fatalf("错误的黑猫编号 %q", got)
+	}
+	for _, slug := range []string{"limewash", "oakwood", "lightwood"} {
+		got := normalizeSurfaceMaterialID(legacy + slug)
+		if got != "g:t:"+slug || !IsAllowedSurfaceMaterialID(got) {
+			t.Fatalf("公共材质不可用 %q", got)
+		}
+	}
+	if !isAllowedContinentFileExt("animals/black-cat.mp3") || detectContinentFileMimeType("animals/black-cat.mp3") != "audio/mpeg" {
+		t.Fatal("黑猫音效未按大陆音频处理")
+	}
+	raw := []byte(`{"platforms":[{"theme":{"groundPigment":{"pigmentTexture":"c1:t:pasture","bankStoneTexture":"c1:t:pebbles","targetMaterialId":"c1:t:linen"}}}],"objects":[{"presetId":"c1:m:valley-cat"}]}`)
+	ids := ExtractReferencedAssetIDsFromTerrainJSON(raw)
+	if got := strings.Join(ids, ","); got != "c1:m:valley-cat,c1:t:linen,c1:t:pasture,c1:t:pebbles" {
+		t.Fatalf("引用扫描结果错误 %s", got)
+	}
+}
+
+func TestForeignTerrainAssetsByPlatform(t *testing.T) {
+	var scene terrainState
+	if err := json.Unmarshal([]byte(`{
+		"platforms":[
+			{"id":"ground","theme":{"id":"1"},"materialId":"c1:t:sand","surfaceBlend":{"base":"continent:2:tex:paint"}},
+			{"id":"island","theme":{"id":"2"},"materialId":"g:t:oakwood"},
+			{"id":"empty","materialId":"c2:t:grass"}
+		],
+		"objects":[
+			{"platformId":"ground","presetId":"c1:m:clock","materialId":"g:dt:paint"},
+			{"platformId":"island","presetId":"continent:1:model:clock","materialId":"c2:t:paint"},
+			{"platformId":"island","presetId":"c2:m:clock","materialId":"c1:t:sand"}
+		]
+	}`), &scene); err != nil {
+		t.Fatal(err)
+	}
+	got := foreignTerrainAssets(&scene)
+	if len(got) != 4 || !got["c2:t:paint"] || !got["c2:t:grass"] || !got["c1:m:clock"] || !got["c1:t:sand"] {
+		t.Fatalf("错误的跨大陆引用 %v", got)
+	}
+}
+
+func TestScopedAssetOwnerAndLegacyDynamicIDs(t *testing.T) {
+	for _, input := range [][4]string{
+		{"c1:m:clock", "model", "continent", "2"},
+		{"c1:m:clock", "model", "shared", ""},
+		{"c1:b:clock", "model", "continent", "1"},
+		{"g:dm:clock", "model", "continent", "2"},
+		{"c1:m:clock", "other", "continent", "1"},
+	} {
+		if _, _, _, _, err := NormalizeScopedAssetID(input[0], input[1], input[2], input[3]); err == nil {
+			t.Errorf("错误接受 %v", input)
+		}
+	}
+	full, slug, _, _, err := NormalizeScopedAssetID("dyn-model:girl", AssetKindModel, AssetScopeShared, "")
+	if err != nil || full != "g:dm:girl" || slug != "girl" || IsDynamicModelPresetID("g:m:girl") {
+		t.Fatalf("公用池与内置资源应分开 %q %v", full, err)
+	}
+	if url := BuildAssetFileURL("dyn-tex:oakwood", "v1"); url != "/api/v1/terrain-assets/g:dt:oakwood/file?v=v1" {
+		t.Errorf("旧资源未输出短键 %s", url)
 	}
 }

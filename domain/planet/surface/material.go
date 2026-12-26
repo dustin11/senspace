@@ -5,7 +5,9 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"senspace/domain/planet/assetkey"
 	"sort"
+	"strings"
 )
 
 // 地表纹理白名单由前端 TerrainTextureCatalog.data.json 自动同步生成。
@@ -71,11 +73,24 @@ func ListSharedMaterialIDs() []string {
 
 // legacyMaterialIDAliases 将已更名的旧材质标识自动归一化为规范标识，确保旧存档平滑迁移。
 var legacyMaterialIDAliases = map[string]string{
-	"yellow-pebble": "yellow-stone",
+	"trail-fieldstone": "g:t:fieldstone",
+	"yellow-pebble":    "yellow-stone",
 }
 
 // NormalizeMaterialID 把历史材质标识映射为规范标识；其余标识原样返回。
 func NormalizeMaterialID(id string) string {
+	id = assetkey.Canonical(id)
+	if prefix, slug, ok := strings.Cut(id, "-"); ok && (prefix == "storybook" || prefix == "fairytale") {
+		switch slug {
+		case "limewash", "oakwood", "lightwood", "girl":
+			return "g:t:" + slug
+		case "linen", "shop-paint", "painted-panels", "clock-gallery", "earthenware", "clockwork", "glasshouse", "workshop":
+			return "c1:t:" + slug
+		}
+	}
+	if prefix, ok := strings.CutSuffix(id, "-pasture"); ok && (prefix == "ground-storybook" || prefix == "ground-fairytale") {
+		return "c1:t:pasture"
+	}
 	if canonical, exists := legacyMaterialIDAliases[id]; exists {
 		return canonical
 	}

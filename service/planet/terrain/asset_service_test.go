@@ -169,17 +169,17 @@ func TestDynamicWhitelistAcceptsRegisteredAssetsInTerrainState(t *testing.T) {
 	}()
 	InvalidateDynamicAssetCache("")
 	dynamicAssetExistsLookup = func(id, kind string) bool {
-		return (id == "dyn-model:desert-tent" && kind == AssetKindModel) ||
-			(id == "dyn-tex:red-dunes" && kind == AssetKindTexture)
+		return (id == "g:dm:desert-tent" && kind == AssetKindModel) ||
+			(id == "g:dt:red-dunes" && kind == AssetKindTexture)
 	}
 
 	stateJSON := `{
 		"platforms": [{
 			"id": "p1",
 			"kind": "platform",
-			"materialId": "dyn-tex:red-dunes",
+			"materialId": "g:dt:red-dunes",
 			"surfaceBlend": {
-				"base": "dyn-tex:red-dunes",
+				"base": "g:dt:red-dunes",
 				"steep": { "materialId": "warm-rockscape", "slopeRange": [0.3, 0.7] }
 			},
 			"transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [64, 1, 64] },
@@ -188,9 +188,9 @@ func TestDynamicWhitelistAcceptsRegisteredAssetsInTerrainState(t *testing.T) {
 		"objects": [{
 			"id": "o1",
 			"kind": "object",
-			"presetId": "dyn-model:desert-tent",
+			"presetId": "g:dm:desert-tent",
 			"platformId": "p1",
-			"materialId": "dyn-tex:red-dunes",
+			"materialId": "g:dt:red-dunes",
 			"variantSeed": 1,
 			"transform": { "position": [2, 0, 2], "rotation": [0, 0, 0], "scale": [1, 1, 1] }
 		}],
@@ -208,7 +208,7 @@ func TestDynamicWhitelistAcceptsRegisteredAssetsInTerrainState(t *testing.T) {
 		"platforms": [{
 			"id": "p1",
 			"kind": "platform",
-			"materialId": "dyn-tex:not-registered",
+			"materialId": "g:dt:not-registered",
 			"transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [64, 1, 64] },
 			"heightField": { "version": 2, "cellSize": 0.5, "samplesPerChunk": 64, "heightUnit": 0.005, "zeroCode": 32768, "enabled": false, "chunks": [] }
 		}],
@@ -235,7 +235,7 @@ func TestResolveAssetFileAccessFromRow(t *testing.T) {
 		t.Fatalf("write binary: %v", err)
 	}
 	row := terrain_domain.Asset{
-		Id:          "dyn-model:desert-tent",
+		Id:          "g:dm:desert-tent",
 		Kind:        AssetKindModel,
 		Status:      AssetStatusReady,
 		Format:      "glb",

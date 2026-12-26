@@ -2,6 +2,7 @@ package terrain
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -29,6 +30,7 @@ import (
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
 )
 
 const (
@@ -446,27 +448,22 @@ func SavePublished(
 	if err := planet_service.AssertOwner(domain.Db, planetId, user.Id); err != nil {
 		return nil, err
 	}
-	// 严格校验客户端原始 JSON 结构（含未知字段位置提示），确保畸形请求在合并前即刻失败。
-	if _, _, err := decodeSubmittedTerrainState(request.State); err != nil {
-		return nil, err
-	}
-
 	var saved terrain_domain.Document
 	var orphanAssetIDs []string
 	for attempt := 0; attempt < maxSavePublishedMergeRetries; attempt++ {
+		// 严格解码一次。合并和规范化会改动切片，只有并发冲突重试才重新读取原始请求。
+		submitted, packed, err := decodeSubmittedTerrainState(request.State)
+		if err != nil {
+			return nil, err
+		}
 		var currentRow terrain_domain.Document
 		hasExisting := true
-		preErr := domain.Db.Select("planet_id", "revision", "schema_version", "state_json").
+		preErr := domain.Db.Select("planet_id", "revision", "schema_version", "content_hash", "state_json").
 			First(&currentRow, "planet_id = ?", planetId).Error
 		if errors.Is(preErr, gorm.ErrRecordNotFound) {
 			hasExisting = false
 		} else if preErr != nil {
 			return nil, preErr
-		}
-
-		submitted, packed, err := decodeSubmittedTerrainState(request.State)
-		if err != nil {
-			return nil, err
 		}
 
 		var candidate *terrainState
@@ -511,21 +508,26 @@ func SavePublished(
 			}
 		}
 
-		normalizedState, err := validateDecodedTerrainState(candidate, packed)
+		normalizedState, expanded, err := prepareTerrainPublication(candidate, packed)
 		if err != nil {
 			return nil, err
 		}
-		spatialEntries, err := ExtractSpatialAddresses(normalizedState)
-		if err != nil {
-			return nil, fmt.Errorf("extract terrain spatial addresses: %w", err)
+		spatialEntries := spatialAddressesFromState(candidate)
+		referencedAssetIDs := ExtractReferencedAssetIDsFromTerrainJSON(expanded)
+		var removedPlatformIds map[string]struct{}
+		if hasExisting {
+			removedPlatformIds, err = findRemovedPlatformIds(json.RawMessage(currentRow.StateJson), candidate.Platforms)
+			if err != nil {
+				return nil, fmt.Errorf("resolve removed terrain platforms: %w", err)
+			}
 		}
-		referencedAssetIDs := ExtractReferencedAssetIDsFromTerrainJSON(normalizedState)
+		hash := sha256.Sum256(normalizedState)
 		txErr := domain.Db.Transaction(func(tx *gorm.DB) error {
 			if err := planet_service.AssertOwner(tx, planetId, user.Id); err != nil {
 				return err
 			}
 
-			if err := validateAssetReferences(tx, referencedAssetIDs, user.Id, false, strconv.Itoa(planetId), true); err != nil {
+			if err := validateAssetReferences(tx, referencedAssetIDs, user.Id, false, strconv.Itoa(planetId), true, foreignTerrainAssets(candidate)); err != nil {
 				return err
 			}
 			themeContinentSet := map[uint64]struct{}{}
@@ -553,14 +555,13 @@ func SavePublished(
 			}
 
 			var current terrain_domain.Document
-			findErr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-				First(&current, "planet_id = ?", planetId).Error
+			findErr := lockTerrainMetadata(tx, planetId, &current).Error
+			writer := tx.Session(&gorm.Session{Logger: terrainWriteLogger{tx.Logger}})
 			if errors.Is(findErr, gorm.ErrRecordNotFound) {
 				if hasExisting || request.ExpectedRevision != 0 {
 					return bizerr.Conflict("地形版本已更新，请重新加载")
 				}
 				now := time.Now().UTC()
-				hash := sha256.Sum256(normalizedState)
 				saved = terrain_domain.Document{
 					PlanetId:      planetId,
 					SchemaVersion: currentSchemaVersion,
@@ -576,7 +577,7 @@ func SavePublished(
 						UpdatedBy: user.Id,
 					},
 				}
-				if err := tx.Create(&saved).Error; err != nil {
+				if err := writer.Create(&saved).Error; err != nil {
 					return err
 				}
 				if err := address_service.SyncDomainAddressesTx(
@@ -595,28 +596,19 @@ func SavePublished(
 			if findErr != nil {
 				return findErr
 			}
-			if !hasExisting || current.Revision != currentRow.Revision {
+			if !hasExisting || current.Revision != currentRow.Revision || current.ContentHash != currentRow.ContentHash {
 				return errTerrainRevisionChanged
 			}
 			if current.SchemaVersion > currentSchemaVersion {
 				return bizerr.Conflict("已存地形格式较新，请更新服务端")
 			}
-			removedPlatformIds, err := findRemovedPlatformIds(
-				json.RawMessage(current.StateJson),
-				normalizedState,
-			)
-			if err != nil {
-				return fmt.Errorf("resolve removed terrain platforms: %w", err)
-			}
-
-			hash := sha256.Sum256(normalizedState)
 			current.SchemaVersion = currentSchemaVersion
 			current.Revision++
 			current.StateJson = string(normalizedState)
 			current.ContentHash = hex.EncodeToString(hash[:])
 			current.UpdatedAt = time.Now().UTC()
 			current.UpdatedBy = user.Id
-			if err := tx.Save(&current).Error; err != nil {
+			if err := writer.Save(&current).Error; err != nil {
 				return err
 			}
 			if err := road_service.RemovePlatformAnchorsTx(
@@ -652,7 +644,7 @@ func SavePublished(
 		}
 		InvalidateContinentReferenceCache(0)
 		EnqueueDelayedAssetGC(orphanAssetIDs, DefaultContinentAssetGCGrace)
-		response, err := ResponseWithObjects(mapDocument(saved))
+		response, err := publishedTerrainResponse(saved, expanded, packed)
 		if err != nil {
 			return nil, err
 		}
@@ -663,21 +655,47 @@ func SavePublished(
 	return nil, bizerr.Conflict("地形正在并发保存，请稍后重试")
 }
 
-// findRemovedPlatformIds 比较前后状态，只返回本次真正删除的平台。
+// 锁内只复核版本和摘要，保留创建信息。大字段已在锁外读取，写入时会被完整替换。
+func lockTerrainMetadata(tx *gorm.DB, planetId int, current *terrain_domain.Document) *gorm.DB {
+	return tx.Omit("state_json").Clauses(clause.Locking{Strength: "UPDATE"}).
+		First(current, "planet_id = ?", planetId)
+}
+
+// 仅地形大字段写入保留 SQL 占位符，避免把数 MB 的文档展开写入日志。耗时和错误照常上报。
+type terrainWriteLogger struct{ logger.Interface }
+
+func (terrainWriteLogger) ParamsFilter(_ context.Context, sql string, _ ...interface{}) (string, []interface{}) {
+	return sql, nil
+}
+
+// 同一发布版本已有完整物件。只有映射时发生历史迁移才需要从新内容重新展开。
+func publishedTerrainResponse(saved terrain_domain.Document, expanded json.RawMessage, packed bool) (*DocumentResponse, error) {
+	response := mapDocument(saved)
+	if !packed {
+		return response, nil
+	}
+	if response.ContentHash != saved.ContentHash {
+		return ResponseWithObjects(response)
+	}
+	response.State, _ = migrateRetiredTerrainBuildings(expanded)
+	return response, nil
+}
+
+// findRemovedPlatformIds 旧文档只读平台标识，新平台直接来自已校验的发布态。
 func findRemovedPlatformIds(
 	currentState json.RawMessage,
-	nextState json.RawMessage,
+	next []terrainPlatform,
 ) (map[string]struct{}, error) {
-	var current terrainState
+	var current struct {
+		Platforms []struct {
+			Id string `json:"id"`
+		} `json:"platforms"`
+	}
 	if err := json.Unmarshal(currentState, &current); err != nil {
 		return nil, err
 	}
-	var next terrainState
-	if err := json.Unmarshal(nextState, &next); err != nil {
-		return nil, err
-	}
-	nextIds := make(map[string]struct{}, len(next.Platforms))
-	for _, platform := range next.Platforms {
+	nextIds := make(map[string]struct{}, len(next))
+	for _, platform := range next {
 		nextIds[platform.Id] = struct{}{}
 	}
 	removedIds := make(map[string]struct{})
@@ -742,8 +760,30 @@ func validateStateWithBase(state json.RawMessage, base *terrainState) (json.RawM
 	return validateDecodedTerrainState(&envelope, packed)
 }
 
-// validateDecodedTerrainState 对已完成解析或三方合并的地形状态执行全量业务校验、规范化与压缩。
+// 仅需要持久化结果的校验调用方。
 func validateDecodedTerrainState(envelope *terrainState, packed bool) (json.RawMessage, error) {
+	stored, _, err := prepareTerrainPublication(envelope, packed)
+	return stored, err
+}
+
+// 发布只规范化一次。压缩版用于持久化和摘要，展开版用于接口和历史快照。
+func prepareTerrainPublication(envelope *terrainState, packed bool) (stored, expanded json.RawMessage, err error) {
+	expanded, err = normalizeTerrainState(envelope)
+	if err != nil {
+		return nil, nil, err
+	}
+	if packed {
+		stored, err = packValidatedTerrainObjects(expanded)
+		return stored, expanded, err
+	}
+	if len(expanded) > maxStateBytes {
+		return nil, nil, bizerr.Parameter("地形状态过大")
+	}
+	return expanded, expanded, nil
+}
+
+// normalizeTerrainState 对已完成解析或三方合并的地形状态执行全量业务校验和规范化。
+func normalizeTerrainState(envelope *terrainState) (json.RawMessage, error) {
 	ensureTerrainStateSlices(envelope)
 	if len(envelope.Platforms) > maxPlatforms {
 		return nil, bizerr.Parameter("地形平面数量超过上限")
@@ -842,6 +882,7 @@ func validateDecodedTerrainState(envelope *terrainState, packed bool) (json.RawM
 		if object.Kind != "object" {
 			return nil, bizerr.Parameter("地形物件kind无效")
 		}
+		object.PresetId = normalizeObjectPresetID(object.PresetId)
 		if !IsAllowedObjectPresetID(object.PresetId) {
 			return nil, bizerr.Parameter("地形物件预设无效")
 		}
@@ -1051,17 +1092,12 @@ func validateDecodedTerrainState(envelope *terrainState, packed bool) (json.RawM
 	if err != nil {
 		return nil, fmt.Errorf("marshal terrain state: %w", err)
 	}
-	if packed {
-		return packValidatedTerrainObjects(normalized)
-	}
-	if len(normalized) > maxStateBytes {
-		return nil, bizerr.Parameter("地形状态过大")
-	}
 	return normalized, nil
 }
 
 // validateTerrainPrefabPart 校验预制体内部的可实例化部件。
 func validateTerrainPrefabPart(partIndex int, part *terrainPrefabPart, partCount int, parts []terrainPrefabPart, budget *terrainShapeBudget) error {
+	part.PresetId = normalizeObjectPresetID(part.PresetId)
 	if !IsAllowedObjectPresetID(part.PresetId) {
 		return bizerr.Parameter("地形预制体部件预设无效")
 	}

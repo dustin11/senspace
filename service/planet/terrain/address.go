@@ -342,6 +342,11 @@ func ExtractSpatialAddresses(rawState json.RawMessage) ([]address_service.SyncEn
 	if err := json.Unmarshal(unpacked, &state); err != nil {
 		return nil, err
 	}
+	return spatialAddressesFromState(&state), nil
+}
+
+// 发布时直接读取已规范化的物件和组合体，避免为地址投影再次解压整份地形。
+func spatialAddressesFromState(state *terrainState) []address_service.SyncEntry {
 	entries := make([]address_service.SyncEntry, 0, len(state.Platforms)+len(state.Assemblies)*2)
 	for _, platform := range state.Platforms {
 		if strings.TrimSpace(platform.ContinentCode) == "" {
@@ -387,9 +392,10 @@ func ExtractSpatialAddresses(rawState json.RawMessage) ([]address_service.SyncEn
 		})
 	}
 
-	objectById := make(map[string]terrainObject, len(state.Objects))
-	for _, obj := range state.Objects {
-		objectById[obj.Id] = obj
+	objectById := make(map[string][]float64, len(state.Objects))
+	for i := range state.Objects {
+		obj := &state.Objects[i]
+		objectById[obj.Id] = obj.Transform.Position
 	}
 
 	for _, assembly := range state.Assemblies {
@@ -407,8 +413,7 @@ func ExtractSpatialAddresses(rawState json.RawMessage) ([]address_service.SyncEn
 		bMax := [3]float64{anchor[0] + 2, anchor[1] + 4, anchor[2] + 2}
 		hasMember := false
 		for _, memberId := range assembly.MemberIds {
-			if obj, ok := objectById[memberId]; ok && len(obj.Transform.Position) == 3 {
-				p := obj.Transform.Position
+			if p := objectById[memberId]; len(p) == 3 {
 				if !hasMember {
 					bMin = [3]float64{p[0] - 1, p[1] - 1, p[2] - 1}
 					bMax = [3]float64{p[0] + 1, p[1] + 1, p[2] + 1}
@@ -468,5 +473,5 @@ func ExtractSpatialAddresses(rawState json.RawMessage) ([]address_service.SyncEn
 			})
 		}
 	}
-	return entries, nil
+	return entries
 }

@@ -12,7 +12,14 @@ var retiredBuildingPresetIds = map[string]bool{
 	"wall-door": true, "wall-window": true, "house-door": true, "house-window": true,
 	"house-gable": true, "house-roof": true, "house-lamp": true, "pavilion-roof": true,
 	"pavilion-column": true, "pavilion-railing": true, "stone-table": true, "stone-stool": true,
-	"storybook-bank-groves": true, "storybook-stream": true, "storybook-ridges": true,
+}
+
+func init() {
+	for _, slug := range []string{"bank-groves", "stream", "ridges"} {
+		for _, prefix := range []string{"storybook", "fairytale"} {
+			retiredBuildingPresetIds[prefix+"-"+slug] = true
+		}
+	}
 }
 
 var renamedTerrainBuildingPresets = map[string]string{
@@ -21,19 +28,31 @@ var renamedTerrainBuildingPresets = map[string]string{
 }
 
 func hasRetiredBuildingData(state json.RawMessage) bool {
-	for id := range retiredBuildingPresetIds {
-		if bytes.Contains(state, []byte(`"presetId":"`+id+`"`)) ||
-			bytes.Contains(state, []byte(`"presetId": "`+id+`"`)) {
+	return containsRetiredField(state, []byte(`"presetId":`), retiredBuildingPresetIds) ||
+		containsRetiredField(state, []byte(`"name":`), renamedTerrainBuildingPresets)
+}
+
+// 只按字段扫描两遍，避免每个历史预设、每种空格格式都遍历一次完整文档。
+// 保留原来的紧凑和单空格匹配规则，命中后仍由迁移函数完整解析。
+func containsRetiredField[V any](state, key []byte, retired map[string]V) bool {
+	for {
+		_, rest, found := bytes.Cut(state, key)
+		if !found {
+			return false
+		}
+		state = rest
+		value := bytes.TrimPrefix(rest, []byte(" "))
+		if len(value) == 0 || value[0] != '"' {
+			continue
+		}
+		end := bytes.IndexByte(value[1:], '"')
+		if end < 0 {
+			return false
+		}
+		if _, ok := retired[string(value[1:1+end])]; ok {
 			return true
 		}
 	}
-	for name := range renamedTerrainBuildingPresets {
-		if bytes.Contains(state, []byte(`"name":"`+name+`"`)) ||
-			bytes.Contains(state, []byte(`"name": "`+name+`"`)) {
-			return true
-		}
-	}
-	return false
 }
 
 func isRetiredBuilding(name string, presets []string) bool {

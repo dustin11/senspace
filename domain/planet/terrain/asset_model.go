@@ -9,9 +9,9 @@ import (
 // Asset 保存动态注册的地形模型（GLB / Kit GLB）、贴图（KTX2/WebP/PNG/JPEG）及大陆辅助数据资产元数据。
 // 支持双层作用域：shared（公用资产池）与 continent（大陆私有资产空间，官方与用户大陆共用同一套隔离规范）。
 type Asset struct {
-	// Id 为全局稳定资产标识：
-	// - 公用池：dyn-model:<slug> / dyn-tex:<slug>
-	// - 大陆私有：continent:<continentId>:(model|tex|pack|data):<slug>
+	// Id 使用 作用域:类型:局部名。g:dm、g:dt 是公用池动态模型和纹理。
+	// cN 表示第 N 号大陆，m 模型、t 纹理、p 模型包、d 数据，例如 c1:m:clock-face。
+	// 历史物理主键由 assetkey.ReadIDs 兼容，接口统一返回短键。
 	Id string `json:"id" gorm:"column:id;type:varchar(128);primaryKey"`
 	// Scope 区分资产归属作用域：shared（公用） / continent（大陆私有）。
 	Scope string `json:"scope" gorm:"column:scope;type:varchar(16);not null;default:'shared';index:idx_pla_asset_scope_owner,priority:1"`

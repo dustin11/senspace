@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"senspace/domain/planet/assetkey"
 	"slices"
 	"sort"
 	"strconv"
@@ -53,66 +54,85 @@ func checkTerrainAssetGCAccess(_ *task.AsyncTask, _ uint64) error {
 	return bizerr.Forbidden("系统自动回收任务不可手动操作")
 }
 
+// 平台材质扫描由引用计数和归属校验共用，避免回收仍在使用的分层材质。
+func visitPlatformMaterials(p *terrainPlatform, visit func(string)) {
+	add := func(id string) {
+		if id != "" {
+			visit(normalizeSurfaceMaterialID(id))
+		}
+	}
+	add(p.MaterialId)
+	if p.Fence != nil {
+		add(p.Fence.MaterialId)
+	}
+	if p.Theme != nil && p.Theme.GroundPigment != nil {
+		pigment := p.Theme.GroundPigment
+		add(pigment.PigmentTexture)
+		add(pigment.BankStoneTexture)
+		add(pigment.TargetMaterialId)
+	}
+	if blend := p.SurfaceBlend; blend != nil {
+		add(blend.Base)
+		if blend.Steep != nil {
+			add(blend.Steep.MaterialId)
+		}
+		if blend.Highland != nil {
+			add(blend.Highland.MaterialId)
+		}
+		if blend.Lowland != nil {
+			add(blend.Lowland.MaterialId)
+		}
+		if blend.WaterEdge != nil {
+			add(blend.WaterEdge.MaterialId)
+		}
+	}
+	for _, m := range p.Mountains {
+		add(m.Texture)
+		for _, c := range m.Caves {
+			add(c.Texture)
+			add(c.FloorTexture)
+		}
+	}
+}
+
+// 资源即使公开可读也不能跨大陆使用。仅允许经数据库确认已晋升共享池的例外。
+type foreignAssets map[string]bool
+
+func (f foreignAssets) check(owner, id string) {
+	if cid, _, _, ok := ParseContinentAssetID(id); ok && cid != owner {
+		f[assetkey.Canonical(id)] = true
+	}
+}
+
+func foreignTerrainAssets(state *terrainState) foreignAssets {
+	result := foreignAssets{}
+	owners := map[string]string{}
+	for i := range state.Platforms {
+		p := &state.Platforms[i]
+		var cid string
+		if p.Theme != nil {
+			cid = p.Theme.Id
+		}
+		owners[p.Id] = cid
+		visitPlatformMaterials(p, func(id string) { result.check(cid, id) })
+	}
+	for _, obj := range state.Objects {
+		owner := owners[obj.PlatformId]
+		if obj.PlatformId == "" && len(state.Platforms) == 1 {
+			owner = owners[state.Platforms[0].Id]
+		}
+		result.check(owner, normalizeObjectPresetID(obj.PresetId))
+		result.check(owner, normalizeSurfaceMaterialID(obj.MaterialId))
+	}
+	return result
+}
+
 // ExtractReferencedAssetIDsFromTerrainJSON 扫描地形状态或模板包 JSON 中引用的所有公用动态与大陆私有资产 ID（已去重与归一化）。
 func ExtractReferencedAssetIDsFromTerrainJSON(raw []byte) []string {
 	var doc struct {
-		Platform *struct {
-			MaterialId string `json:"materialId"`
-			Fence      *struct {
-				MaterialId string `json:"materialId"`
-			} `json:"fence"`
-			SurfaceBlend *struct {
-				Base  string `json:"base"`
-				Steep *struct {
-					MaterialId string `json:"materialId"`
-				} `json:"steep"`
-				Highland *struct {
-					MaterialId string `json:"materialId"`
-				} `json:"highland"`
-				Lowland *struct {
-					MaterialId string `json:"materialId"`
-				} `json:"lowland"`
-				WaterEdge *struct {
-					MaterialId string `json:"materialId"`
-				} `json:"waterEdge"`
-			} `json:"surfaceBlend"`
-			Mountains []struct {
-				Texture string `json:"texture"`
-				Caves   []struct {
-					Texture      string `json:"texture"`
-					FloorTexture string `json:"floorTexture"`
-				} `json:"caves"`
-			} `json:"mountains"`
-		} `json:"platform"`
-		Platforms []struct {
-			MaterialId string `json:"materialId"`
-			Fence      *struct {
-				MaterialId string `json:"materialId"`
-			} `json:"fence"`
-			SurfaceBlend *struct {
-				Base  string `json:"base"`
-				Steep *struct {
-					MaterialId string `json:"materialId"`
-				} `json:"steep"`
-				Highland *struct {
-					MaterialId string `json:"materialId"`
-				} `json:"highland"`
-				Lowland *struct {
-					MaterialId string `json:"materialId"`
-				} `json:"lowland"`
-				WaterEdge *struct {
-					MaterialId string `json:"materialId"`
-				} `json:"waterEdge"`
-			} `json:"surfaceBlend"`
-			Mountains []struct {
-				Texture string `json:"texture"`
-				Caves   []struct {
-					Texture      string `json:"texture"`
-					FloorTexture string `json:"floorTexture"`
-				} `json:"caves"`
-			} `json:"mountains"`
-		} `json:"platforms"`
-		Objects []struct {
+		Platform  *terrainPlatform  `json:"platform"`
+		Platforms []terrainPlatform `json:"platforms"`
+		Objects   []struct {
 			PresetId   string `json:"presetId"`
 			MaterialId string `json:"materialId"`
 		} `json:"objects"`
@@ -134,79 +154,20 @@ func ExtractReferencedAssetIDsFromTerrainJSON(raw []byte) []string {
 		}
 		set[NormalizeAnyDynamicAssetID(trimmed)] = struct{}{}
 	}
-	scanPlatform := func(
-		materialId string,
-		fenceMat string,
-		blend *struct {
-			Base  string `json:"base"`
-			Steep *struct {
-				MaterialId string `json:"materialId"`
-			} `json:"steep"`
-			Highland *struct {
-				MaterialId string `json:"materialId"`
-			} `json:"highland"`
-			Lowland *struct {
-				MaterialId string `json:"materialId"`
-			} `json:"lowland"`
-			WaterEdge *struct {
-				MaterialId string `json:"materialId"`
-			} `json:"waterEdge"`
-		},
-		mountains []struct {
-			Texture string `json:"texture"`
-			Caves   []struct {
-				Texture      string `json:"texture"`
-				FloorTexture string `json:"floorTexture"`
-			} `json:"caves"`
-		},
-	) {
-		add(materialId)
-		add(fenceMat)
-		if blend != nil {
-			add(blend.Base)
-			if blend.Steep != nil {
-				add(blend.Steep.MaterialId)
-			}
-			if blend.Highland != nil {
-				add(blend.Highland.MaterialId)
-			}
-			if blend.Lowland != nil {
-				add(blend.Lowland.MaterialId)
-			}
-			if blend.WaterEdge != nil {
-				add(blend.WaterEdge.MaterialId)
-			}
-		}
-		for _, m := range mountains {
-			add(m.Texture)
-			for _, c := range m.Caves {
-				add(c.Texture)
-				add(c.FloorTexture)
-			}
-		}
-	}
 	if doc.Platform != nil {
-		fenceMat := ""
-		if doc.Platform.Fence != nil {
-			fenceMat = doc.Platform.Fence.MaterialId
-		}
-		scanPlatform(doc.Platform.MaterialId, fenceMat, doc.Platform.SurfaceBlend, doc.Platform.Mountains)
+		visitPlatformMaterials(doc.Platform, add)
 	}
-	for _, p := range doc.Platforms {
-		fenceMat := ""
-		if p.Fence != nil {
-			fenceMat = p.Fence.MaterialId
-		}
-		scanPlatform(p.MaterialId, fenceMat, p.SurfaceBlend, p.Mountains)
+	for i := range doc.Platforms {
+		visitPlatformMaterials(&doc.Platforms[i], add)
 	}
 	for _, obj := range doc.Objects {
-		add(obj.PresetId)
-		add(obj.MaterialId)
+		add(normalizeObjectPresetID(obj.PresetId))
+		add(normalizeSurfaceMaterialID(obj.MaterialId))
 	}
 	for _, prefab := range doc.Prefabs {
 		for _, part := range prefab.Parts {
-			add(part.PresetId)
-			add(part.MaterialId)
+			add(normalizeObjectPresetID(part.PresetId))
+			add(normalizeSurfaceMaterialID(part.MaterialId))
 		}
 	}
 	if len(set) == 0 {
@@ -250,13 +211,14 @@ func SyncAssetRefsForTarget(tx *gorm.DB, refType, refID string, assetIDs []strin
 			idsSlice = append(idsSlice, id)
 		}
 		var rows []terrain_domain.Asset
-		if err := tx.Select("id, content_hash").Where("id IN ?", idsSlice).Find(&rows).Error; err != nil {
+		if err := tx.Select("id, content_hash").Where("id IN ?", assetkey.ReadIDs(idsSlice...)).Find(&rows).Error; err != nil {
 			return nil, err
 		}
 		for _, r := range rows {
 			resolvedNew[r.Id] = r.ContentHash
+			delete(newSet, assetkey.Canonical(r.Id))
 		}
-		// 对未直接命中单行的 continent:<cid>:model:<slug>，自动回查该大陆 Kit 包并登记对 pack 资产的引用。
+		// 对未直接命中单行的 c<cid>:m:<slug>，自动回查该大陆 Kit 包并登记对 pack 资产的引用。
 		unresolvedByContinent := map[string][]string{}
 		for id := range newSet {
 			if _, ok := resolvedNew[id]; ok {
@@ -523,7 +485,7 @@ func HasAssetRef(assetID string) bool {
 	}
 	var count int64
 	err := domain.Db.Model(&terrain_domain.AssetRef{}).
-		Where("asset_id = ?", assetID).Count(&count).Error
+		Where("asset_id IN ?", assetkey.ReadIDs(assetID)).Count(&count).Error
 	return err == nil && count > 0
 }
 
@@ -556,7 +518,7 @@ func checkContinentReference(tx *gorm.DB, id, userID uint64, forTemplate bool, t
 		if forTemplate {
 			refType = AssetRefTypeTemplate
 		}
-		if err := tx.Model(&terrain_domain.AssetRef{}).Where("ref_type = ? AND ref_id = ? AND asset_id LIKE ?", refType, targetID, fmt.Sprintf("continent:%d:%%", id)).Count(&count).Error; err != nil {
+		if err := tx.Model(&terrain_domain.AssetRef{}).Where("ref_type = ? AND ref_id = ? AND (asset_id LIKE ? OR asset_id LIKE ?)", refType, targetID, fmt.Sprintf("c%d:%%", id), fmt.Sprintf("continent:%d:%%", id)).Count(&count).Error; err != nil {
 			return err
 		}
 		if count == 0 {
@@ -602,17 +564,17 @@ func checkContinentReference(tx *gorm.DB, id, userID uint64, forTemplate bool, t
 
 // 按大陆合并权限查询，兼容离线清单及 Kit 子部件。公用晋升资产（含晋升 Kit 包内子部件）不再依赖大陆可见性。
 // 所有涉及大陆按编号升序加共享锁，避免并发引用多个大陆时锁序冲突。
-func validateAssetReferences(tx *gorm.DB, assetIDs []string, callerUserID uint64, forTemplate bool, targetID string, requirePublic bool) error {
+func validateAssetReferences(tx *gorm.DB, assetIDs []string, callerUserID uint64, forTemplate bool, targetID string, requirePublic bool, foreign foreignAssets) error {
 	if len(assetIDs) == 0 {
 		return nil
 	}
 	var rows []terrain_domain.Asset
-	if err := tx.Where("id IN ?", assetIDs).Find(&rows).Error; err != nil {
+	if err := tx.Where("id IN ?", assetkey.ReadIDs(assetIDs...)).Find(&rows).Error; err != nil {
 		return err
 	}
 	byID := make(map[string]terrain_domain.Asset, len(rows))
 	for _, row := range rows {
-		byID[row.Id] = row
+		byID[assetkey.Canonical(row.Id)] = row
 	}
 	sharedPacksByContinent := map[uint64][]terrain_domain.Asset{}
 	loadSharedPacks := func(owner uint64) ([]terrain_domain.Asset, error) {
@@ -645,7 +607,7 @@ func validateAssetReferences(tx *gorm.DB, assetIDs []string, callerUserID uint64
 		if err != nil {
 			return err
 		}
-		if assetType == "model" {
+		if _, direct := byID[id]; !direct && assetType == "model" {
 			packs, err := loadSharedPacks(owner)
 			if err != nil {
 				return err
@@ -663,6 +625,9 @@ func validateAssetReferences(tx *gorm.DB, assetIDs []string, callerUserID uint64
 			if promotedMatch {
 				continue
 			}
+		}
+		if foreign[id] {
+			return bizerr.Parameter("禁止跨大陆引用私有资源 " + id)
 		}
 		needCheck[owner] = struct{}{}
 	}
@@ -684,5 +649,5 @@ func validateAssetReferences(tx *gorm.DB, assetIDs []string, callerUserID uint64
 
 // 校验星球或模板是否可以引用指定资产集合。
 func ValidateReferencedAssetsWritableByUser(assetIDs []string, callerUserID uint64, forTemplatePublish bool) error {
-	return validateAssetReferences(domain.Db, assetIDs, callerUserID, forTemplatePublish, "", true)
+	return validateAssetReferences(domain.Db, assetIDs, callerUserID, forTemplatePublish, "", true, nil)
 }

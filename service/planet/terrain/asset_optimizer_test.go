@@ -227,7 +227,7 @@ func TestResolveAssetVariantFileAccess_LodAndKtx2(t *testing.T) {
 	_, _ = snapshot.WriteRawBinaryAtomic(modelDir, "desert-rock-r1-h1.lod2.glb", []byte("lod2"))
 
 	modelRow := terrain_domain.Asset{
-		Id:           "dyn-model:desert-rock",
+		Id:           "g:dm:desert-rock",
 		Kind:         AssetKindModel,
 		Status:       AssetStatusReady,
 		Format:       "glb",
@@ -251,7 +251,7 @@ func TestResolveAssetVariantFileAccess_LodAndKtx2(t *testing.T) {
 	_, _ = snapshot.WriteRawBinaryAtomic(texDir, "red-sand-r1-h2.png", []byte("png"))
 	_, _ = snapshot.WriteRawBinaryAtomic(texDir, "red-sand-r1-h2.uastc.ktx2", []byte("ktx2"))
 	texRow := terrain_domain.Asset{
-		Id:           "dyn-tex:red-sand",
+		Id:           "g:dt:red-sand",
 		Kind:         AssetKindTexture,
 		Status:       AssetStatusReady,
 		Format:       "png",

@@ -115,6 +115,74 @@ func TestRidgedExtrusion(t *testing.T) {
 	}
 }
 
+// 声明式展台、公共外壳、音乐步盘和铺装叠加层在服务端校验与重编码中完整保留并拒绝越界配置。
+func TestDeclarativeShapeCapabilities(t *testing.T) {
+	offsetX := 0.25
+	yaw := -0.57
+	baseHz := 329.63
+	polyUnits := -2.0
+	shape := &terrainShape{
+		Version: 1,
+		Parameters: map[string]float64{
+			"radius": 6.25, "height": 0.04, "topRadius": 6.25, "sides": 32,
+		},
+		Style:           terrainShapeStyle{Color: "#c8a47e", Emissive: "#000000", Opacity: 1, Roughness: 0.76},
+		SupportObjectID: "deck-1",
+		RoomShell:       true,
+		Showcase: []terrainShowcaseSlot{
+			{Plugin: "Jeep", OffsetX: &offsetX, Width: 0.95, Height: 0.5, Depth: 0.6, Yaw: &yaw},
+		},
+		MusicalDial: &terrainMusicalDial{
+			Radius: 6.25, Orbit: 5.05, KeyRadius: 0.72,
+			Tones: []float64{0, 2, 4, 5, 7, 9, 11, 12}, BaseHz: &baseHz,
+			FaceTextureKey: "continents/1001/data/dial-face",
+			LitTextureKey:  "continents/1001/data/dial-lit",
+		},
+		SurfaceOverlay: &terrainSurfaceOverlay{
+			TextureKey: "continents/1001/data/boards",
+			Mesh: terrainSurfaceOverlayMesh{
+				Positions: []float64{0, 0, 0, 1, 0, 0, 0, 0, 1},
+				UVs:       []float64{0, 0, 1, 0, 0, 1},
+				Indices:   []int{0, 1, 2},
+			},
+			PolygonOffsetUnits: &polyUnits,
+			AnchorObjectID:     "deck-1",
+			AnchorOffset:       []float64{0, -0.2, -8.5},
+		},
+	}
+	if err := validateTerrainShape("shape-prism", shape); err != nil {
+		t.Fatalf("合法声明式扩展被误拒: %v", err)
+	}
+	data, err := json.Marshal(shape)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"platforms":[],"objects":[{"id":"dial-1","kind":"object","presetId":"shape-prism","variantSeed":0,"transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]},"shape":` + string(data) + `}]}`
+	saved, err := validateState(json.RawMessage(raw))
+	if err != nil {
+		t.Fatalf("validateState 失败: %v", err)
+	}
+	for _, field := range []string{`"roomShell":true`, `"showcase":[`, `"musicalDial":{`, `"surfaceOverlay":{`, `"supportObjectId":"deck-1"`} {
+		if !strings.Contains(string(saved), field) {
+			t.Fatalf("保存后丢失声明式字段 %s: %s", field, string(saved))
+		}
+	}
+	// 非法展品插件名与越界叠加索引应被拒绝。
+	badShowcase := *shape
+	badShowcase.Showcase = []terrainShowcaseSlot{{Plugin: "../evil", Width: 1, Height: 1, Depth: 1}}
+	if validateTerrainShape("shape-prism", &badShowcase) == nil {
+		t.Fatal("非法展台插件名应被拒绝")
+	}
+	badOverlay := *shape
+	badOverlay.SurfaceOverlay = &terrainSurfaceOverlay{
+		TextureKey: "k",
+		Mesh:       terrainSurfaceOverlayMesh{Positions: []float64{0, 0, 0, 1, 0, 0, 0, 0, 1}, UVs: []float64{0, 0, 1, 0, 0, 1}, Indices: []int{0, 1, 99}},
+	}
+	if validateTerrainShape("shape-prism", &badOverlay) == nil {
+		t.Fatal("越界铺装索引应被拒绝")
+	}
+}
+
 // 球体细分参数可选，默认形状及显式低细分都可保存。
 func TestRoundShapeSides(t *testing.T) {
 	for _, id := range []string{"shape-dome", "shape-capsule", "shape-lathe"} {

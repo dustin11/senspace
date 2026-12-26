@@ -661,7 +661,11 @@ func SaveTemplate(
 
 	requirePublic := status == TemplateStatusPublished
 	err = domain.Db.Transaction(func(tx *gorm.DB) error {
-		if err := validateAssetReferences(tx, referencedAssetIDs, user.Id, true, id, requirePublic); err != nil {
+		foreign := foreignAssets{}
+		for _, ref := range referencedAssetIDs {
+			foreign.check(optionalContinentID(continentID), ref)
+		}
+		if err := validateAssetReferences(tx, referencedAssetIDs, user.Id, true, id, requirePublic, foreign); err != nil {
 			return err
 		}
 		if continentID != 0 {

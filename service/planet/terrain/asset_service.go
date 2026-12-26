@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"senspace/domain/planet/assetkey"
 	"strconv"
 	"strings"
 	"time"
@@ -104,7 +105,7 @@ type AssetListResponse struct {
 // SaveAssetRequest 描述已登录创作者上传或更新动态模型／贴图资产的请求参数。
 // 支持公用池（shared，默认）与大陆私有空间（continent + ownerContinentId）。
 type SaveAssetRequest struct {
-	// Id 可传纯 slug（如 desert-tent）、公用 ID（dyn-model:desert-tent）或大陆私有 ID（continent:1001:model:oasis-arch）。
+	// Id 可传纯 slug（如 desert-tent）、公用 ID（g:dm:desert-tent）或大陆私有 ID（c1001:m:oasis-arch）。
 	Id               string
 	Scope            string
 	OwnerContinentId string
@@ -135,9 +136,9 @@ type AssetFileAccess struct {
 	FullPath       string
 }
 
-// NormalizeDynamicAssetID 将输入 ID 规范化为带标准前缀的 dyn-model:<slug> / dyn-tex:<slug>，并返回纯 slug。
+// NormalizeDynamicAssetID 将输入 ID 规范化为带标准前缀的 g:dm:<slug> / g:dt:<slug>，并返回纯 slug。
 func NormalizeDynamicAssetID(rawID, kind string) (fullID, slug string, err error) {
-	trimmed := strings.TrimSpace(rawID)
+	trimmed := NormalizeAnyDynamicAssetID(rawID)
 	switch kind {
 	case AssetKindModel:
 		slug = strings.TrimPrefix(trimmed, DynamicModelPresetPrefix)
@@ -156,16 +157,30 @@ func NormalizeDynamicAssetID(rawID, kind string) (fullID, slug string, err error
 	}
 }
 
-// NormalizeScopedAssetID 解析并规范化公用资产（dyn-*）或大陆私有资产（continent:<id>:(model|tex):<slug>）。
+// NormalizeScopedAssetID 解析并规范化公用动态资产（g:dm、g:dt）或大陆私有资产（cN:m、t、p、d）。
 func NormalizeScopedAssetID(rawID, kind, rawScope, rawContinentID string) (fullID, slug, scope, continentID string, err error) {
-	trimmed := strings.TrimSpace(rawID)
+	trimmed := NormalizeAnyDynamicAssetID(rawID)
 	scope = strings.ToLower(strings.TrimSpace(rawScope))
-	continentID = rawContinentID
+	continentID = strings.TrimSpace(rawContinentID)
+	if scope != "" && scope != AssetScopeShared && scope != AssetScopeContinent {
+		return "", "", "", "", bizerr.Parameter("资产作用域无效")
+	}
+	if scope == AssetScopeShared && continentID != "" {
+		return "", "", "", "", bizerr.Parameter("公用资产不能指定大陆编号")
+	}
+	if kind != AssetKindModel && kind != AssetKindTexture && kind != AssetKindData {
+		return "", "", "", "", bizerr.Parameter("资产类型无效")
+	}
 
 	if parsedCID, parsedType, parsedSlug, ok := ParseContinentAssetID(trimmed); ok {
+		if scope == AssetScopeShared {
+			return "", "", "", "", bizerr.Parameter("公用资产不能使用大陆编号")
+		}
+		validDataSubKind := parsedType == "data" || parsedType == "sound" || parsedType == "animation" ||
+			parsedType == "preview" || parsedType == "collision" || parsedType == "environment"
 		if (kind == AssetKindModel && parsedType != "model" && parsedType != "pack") ||
 			(kind == AssetKindTexture && parsedType != "tex") ||
-			(kind == AssetKindData && parsedType != "data") {
+			(kind == AssetKindData && !validDataSubKind) {
 			return "", "", "", "", bizerr.Parameter("资产编号前缀与资产类型不匹配")
 		}
 		if continentID != "" && continentID != parsedCID {
@@ -175,6 +190,9 @@ func NormalizeScopedAssetID(rawID, kind, rawScope, rawContinentID string) (fullI
 	}
 
 	if scope == AssetScopeContinent || continentID != "" {
+		if strings.Contains(trimmed, ":") {
+			return "", "", "", "", bizerr.Parameter("资产编号与大陆作用域不一致")
+		}
 		if !IsValidContinentID(continentID) {
 			return "", "", "", "", bizerr.Parameter("大陆编号须为有效的纯数字编号")
 		}
@@ -241,6 +259,7 @@ func continentAssetSubDir(kind string) string {
 }
 
 func assetSlugFromRow(row terrain_domain.Asset) string {
+	row.Id = assetkey.Canonical(row.Id)
 	if _, _, slug, ok := ParseContinentAssetID(row.Id); ok {
 		return slug
 	}
@@ -274,7 +293,7 @@ func assetFileName(slug string, revision int64, contentHash, ext string) string 
 
 // BuildAssetETag 构造动态资产 HTTP 强缓存 ETag。
 func BuildAssetETag(id string, revision int64, contentHash string) string {
-	return fmt.Sprintf(`"terrain-asset-%s-r%d-%s"`, id, revision, contentHash)
+	return fmt.Sprintf(`"terrain-asset-%s-r%d-%s"`, assetkey.Canonical(id), revision, contentHash)
 }
 
 // BuildAssetFileURL 返回前端按资产 ID 与可选变体（lod=1|2 / format=ktx2）拉取二进制文件的公开地址。
@@ -284,6 +303,7 @@ func BuildAssetFileURL(id, contentHash string) string {
 
 // BuildAssetVariantURL 构造带变体参数的动态资产下载地址。
 func BuildAssetVariantURL(id, contentHash, lod, format string) string {
+	id = assetkey.Canonical(id)
 	params := make([]string, 0, 3)
 	if lod != "" {
 		params = append(params, "lod="+lod)
@@ -322,7 +342,7 @@ func mapAssetResponse(row terrain_domain.Asset) AssetResponse {
 		origin = AssetOriginUser
 	}
 	res := AssetResponse{
-		Id:               row.Id,
+		Id:               assetkey.Canonical(row.Id),
 		Scope:            scope,
 		OwnerContinentId: optionalContinentID(row.OwnerContinentId),
 		Visibility:       visibility,
@@ -459,7 +479,7 @@ func ListAssets(query AssetListQuery) (*AssetListResponse, error) {
 			}, nil
 		}
 		var rows []terrain_domain.Asset
-		if err := db.Where("id IN ?", cleanIds).
+		if err := db.Where("id IN ?", assetkey.ReadIDs(cleanIds...)).
 			Order("updated_at DESC, id ASC").
 			Find(&rows).Error; err != nil {
 			return nil, err
@@ -566,7 +586,7 @@ func GetAssetForCaller(id string, callerUserID uint64) (*AssetResponse, error) {
 		return nil, fmt.Errorf("terrain asset db not initialized")
 	}
 	var row terrain_domain.Asset
-	err := domain.Db.Where("id = ? AND status = ?", normalized, AssetStatusReady).First(&row).Error
+	err := domain.Db.Where("id IN ? AND status = ?", assetkey.ReadIDs(normalized), AssetStatusReady).First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, bizerr.NotFound("动态地形资产不存在")
 	}
@@ -600,7 +620,7 @@ func ResolveAssetVariantFileAccessForCaller(id, requestedVersion, lod, format st
 		return nil, fmt.Errorf("terrain asset db not initialized")
 	}
 	var row terrain_domain.Asset
-	err := domain.Db.Where("id = ? AND status = ?", normalized, AssetStatusReady).First(&row).Error
+	err := domain.Db.Where("id IN ? AND status = ?", assetkey.ReadIDs(normalized), AssetStatusReady).First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, bizerr.NotFound("动态地形资产不存在")
 	}
@@ -695,6 +715,53 @@ func resolveAssetFileAccessFromRow(row terrain_domain.Asset, requestedVersion, l
 		RelURLPath:     relPath,
 		FullPath:       fullPath,
 	}, nil
+}
+
+// detectDataAssetFormat 按资产键子类型与文件头魔数校验大陆辅助数据格式（JSON、二进制、MP3 音频、预览图或动物骨骼 GLB）。
+func detectDataAssetFormat(raw []byte, fullID string) (string, string, error) {
+	_, assetType, _, _ := ParseContinentAssetID(fullID)
+	switch assetType {
+	case "sound":
+		// MP3 支持 ID3v2 头或 MPEG 音频帧同步字（0xFF 0xE0..0xFF）。
+		isID3 := len(raw) >= 3 && raw[0] == 'I' && raw[1] == 'D' && raw[2] == '3'
+		isMPEG := len(raw) >= 2 && raw[0] == 0xFF && (raw[1]&0xE0) == 0xE0
+		if !isID3 && !isMPEG {
+			return "", "", bizerr.Parameter("音频资产须为有效 MP3 文件")
+		}
+		return "mp3", "audio/mpeg", nil
+	case "preview":
+		insp, err := ValidateTextureAsset(raw)
+		if err != nil {
+			return "", "", bizerr.Parameter("预览图资产校验失败: " + err.Error())
+		}
+		return insp.Format, insp.MimeType, nil
+	case "animation":
+		if _, err := ValidateGLBAsset(raw, false); err != nil {
+			return "", "", bizerr.Parameter("骨骼动画资产须为有效 GLB 文件: " + err.Error())
+		}
+		return "glb", "model/gltf-binary", nil
+	case "collision", "environment":
+		if !json.Valid(raw) {
+			return "", "", bizerr.Parameter("碰撞或环境数据包须为合法 JSON")
+		}
+		return "json", "application/json; charset=utf-8", nil
+	default:
+		trimmed := strings.TrimSpace(string(raw))
+		if (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) && json.Valid(raw) {
+			return "json", "application/json; charset=utf-8", nil
+		}
+		if len(raw) >= 12 && string(raw[:4]) == "glTF" {
+			return "glb", "model/gltf-binary", nil
+		}
+		if insp, err := ValidateTextureAsset(raw); err == nil {
+			return insp.Format, insp.MimeType, nil
+		}
+		if (len(raw) >= 3 && raw[0] == 'I' && raw[1] == 'D' && raw[2] == '3') ||
+			(len(raw) >= 2 && raw[0] == 0xFF && (raw[1]&0xE0) == 0xE0) {
+			return "mp3", "audio/mpeg", nil
+		}
+		return "bin", "application/octet-stream", nil
+	}
 }
 
 // ReadAssetFileFallback 在非 Nginx 反代环境下直接读取已校验的磁盘二进制资产。
@@ -841,13 +908,9 @@ func SaveAsset(req SaveAssetRequest, user *security.JwtUser) (*AssetResponse, er
 		if len(req.RawBytes) > MaxTerrainDataAssetBytes {
 			return nil, bizerr.Parameter("数据资产文件超过 2MB 上限")
 		}
-		trimmedData := strings.TrimSpace(string(req.RawBytes))
-		if (strings.HasPrefix(trimmedData, "{") || strings.HasPrefix(trimmedData, "[")) && json.Valid(req.RawBytes) {
-			format = "json"
-			mimeType = "application/json; charset=utf-8"
-		} else {
-			format = "bin"
-			mimeType = "application/octet-stream"
+		format, mimeType, err = detectDataAssetFormat(req.RawBytes, fullID)
+		if err != nil {
+			return nil, err
 		}
 	default:
 		return nil, bizerr.Parameter("资产类型无效（仅支持 model、texture 或 data）")
@@ -887,7 +950,7 @@ func SaveAsset(req SaveAssetRequest, user *security.JwtUser) (*AssetResponse, er
 		}
 		expectedRev := int64(1)
 		var preExisting terrain_domain.Asset
-		preErr := domain.Db.Select("id, scope, visibility, origin, author_id, kind, revision").Where("id = ?", fullID).First(&preExisting).Error
+		preErr := domain.Db.Select("id, scope, visibility, origin, author_id, kind, revision").Where("id IN ?", assetkey.ReadIDs(fullID)).First(&preExisting).Error
 		if preErr == nil {
 			if preExisting.Origin == AssetOriginOfficial {
 				return nil, bizerr.Forbidden("官方大陆资产受保护，不可通过普通上传接口覆写")
@@ -932,7 +995,7 @@ func SaveAsset(req SaveAssetRequest, user *security.JwtUser) (*AssetResponse, er
 			if ownerContinentID != 0 && kind == AssetKindModel {
 				// 模型与 Kit 共用 models 目录，同名时无法区分版本文件。
 				var count int64
-				if err := tx.Model(&terrain_domain.Asset{}).Where("id IN ? AND id <> ?", []string{BuildContinentAssetID(ownerID, "model", slug), BuildContinentAssetID(ownerID, "pack", slug)}, fullID).Count(&count).Error; err != nil {
+				if err := tx.Model(&terrain_domain.Asset{}).Where("id IN ? AND id NOT IN ?", assetkey.ReadIDs(BuildContinentAssetID(ownerID, "model", slug), BuildContinentAssetID(ownerID, "pack", slug)), assetkey.ReadIDs(fullID)).Count(&count).Error; err != nil {
 					return err
 				}
 				if count > 0 {
@@ -941,7 +1004,7 @@ func SaveAsset(req SaveAssetRequest, user *security.JwtUser) (*AssetResponse, er
 			}
 			var existing terrain_domain.Asset
 			findErr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-				Where("id = ?", fullID).
+				Where("id IN ?", assetkey.ReadIDs(fullID)).
 				First(&existing).Error
 			if errors.Is(findErr, gorm.ErrRecordNotFound) {
 				if expectedRev != 1 {
@@ -1096,7 +1159,7 @@ func PromoteAssetToShared(id string, user *security.JwtUser) (*AssetResponse, er
 		return nil, fmt.Errorf("terrain asset db not initialized")
 	}
 	var pre terrain_domain.Asset
-	if err := domain.Db.Select("id, owner_continent_id, origin, author_id").Where("id = ?", normalized).First(&pre).Error; err != nil {
+	if err := domain.Db.Select("id, owner_continent_id, origin, author_id").Where("id IN ?", assetkey.ReadIDs(normalized)).First(&pre).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, bizerr.NotFound("动态地形资产不存在")
 		}
@@ -1114,7 +1177,7 @@ func PromoteAssetToShared(id string, user *security.JwtUser) (*AssetResponse, er
 		}
 		var existing terrain_domain.Asset
 		if ferr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("id = ?", normalized).First(&existing).Error; ferr != nil {
+			Where("id IN ?", assetkey.ReadIDs(normalized)).First(&existing).Error; ferr != nil {
 			if errors.Is(ferr, gorm.ErrRecordNotFound) {
 				return bizerr.NotFound("动态地形资产不存在")
 			}
@@ -1167,7 +1230,7 @@ func DeleteAsset(id string, user *security.JwtUser) error {
 		return fmt.Errorf("terrain asset db not initialized")
 	}
 	var pre terrain_domain.Asset
-	if err := domain.Db.Select("id, owner_continent_id, origin, author_id").Where("id = ?", normalized).First(&pre).Error; err != nil {
+	if err := domain.Db.Select("id, owner_continent_id, origin, author_id").Where("id IN ?", assetkey.ReadIDs(normalized)).First(&pre).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return bizerr.NotFound("动态地形资产不存在")
 		}
@@ -1188,7 +1251,7 @@ func DeleteAsset(id string, user *security.JwtUser) error {
 		}
 		var existing terrain_domain.Asset
 		findErr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("id = ?", normalized).
+			Where("id IN ?", assetkey.ReadIDs(normalized)).
 			First(&existing).Error
 		if errors.Is(findErr, gorm.ErrRecordNotFound) {
 			return bizerr.NotFound("动态地形资产不存在")

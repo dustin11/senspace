@@ -562,9 +562,10 @@ func TestFreshDatabaseInit_UserAddrUniqueAndRanges(t *testing.T) {
 	if c.Id != 1001 {
 		t.Fatalf("全新库首个用户大陆应为 1001，实际得到 %d", c.Id)
 	}
-	var official terrain_domain.Continent
-	must(domain.Db.Take(&official, 1).Error)
-	if official.Origin != "official" || official.Code == nil || *official.Code != "fairytale" {
-		t.Fatalf("全新库官方 1 号大陆异常: %+v", official)
+	// 3. 核对零官方大陆包时，全新库启动不强行写死官方 1 号大陆（主服务完全不依赖任何具体大陆包）。
+	var officialCnt int64
+	must(domain.Db.Model(&terrain_domain.Continent{}).Where("origin = 'official'").Count(&officialCnt).Error)
+	if officialCnt != 0 {
+		t.Fatalf("未安装官方大陆包的新库不应预置写死的官方大陆，实际 count=%d", officialCnt)
 	}
 }

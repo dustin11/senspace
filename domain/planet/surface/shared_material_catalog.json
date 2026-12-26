@@ -9,7 +9,7 @@
   "loess",
   "river-pebble",
   "yellow-stone",
-  "trail-fieldstone",
+  "g:t:fieldstone",
   "mossy-flagstone",
   "jade",
   "rockscape",
@@ -21,6 +21,9 @@
   "warm-marble",
   "asphalt",
   "brick",
+  "g:t:limewash",
+  "g:t:oakwood",
+  "g:t:lightwood",
   "wood",
   "steel"
 ]

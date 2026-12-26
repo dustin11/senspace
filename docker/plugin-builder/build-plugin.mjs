@@ -503,6 +503,33 @@ async function main() {
     externalDependencies: runtimeDependencies.externalDependencies,
     bundledDependencies: runtimeDependencies.bundledDependencies,
   };
+  if (display?.displayEntries?.length && typeof sdk.auditFactoryPluginDisplay === 'function') {
+    const strictGate = args['strict-render-budget'] === true || args['strict-render-budget'] === 'true';
+    const auditReport = sdk.auditFactoryPluginDisplay(runtimeManifest, outDir, {
+      pluginName: pluginId,
+      ...(typeof manifest.renderProfile === 'string' && manifest.renderProfile.trim()
+        ? { profile: manifest.renderProfile.trim() }
+        : {}),
+    });
+    const blocked = auditReport.summary.failed > 0 || (strictGate && auditReport.summary.warned > 0);
+    if (blocked) {
+      const failures = auditReport.results
+        .filter((item) => item.violations.length > 0 || (strictGate && item.suggestions.length > 0))
+        .map((item) => ({
+          tier: item.tier,
+          profile: item.profile,
+          status: item.status,
+          metrics: item.metrics,
+          violations: item.violations,
+          ...(strictGate ? { suggestions: item.suggestions } : {}),
+        }));
+      throw new Error(`RENDER_BUDGET_GATE_FAILED: ${JSON.stringify({
+        pluginId,
+        summary: auditReport.summary,
+        failures,
+      })}`);
+    }
+  }
   await fs.writeFile(
     path.join(outDir, 'runtime-manifest.json'),
     JSON.stringify(runtimeManifest, null, 2),

@@ -21,6 +21,8 @@ COPY senspace-web/scripts/build/prepare-display-prebuilder.mjs \
      senspace-web/scripts/build/plugin-prebuild-source.mjs \
      senspace-web/scripts/build/plugin-artifact-compression.mjs \
      ./scripts/build/
+COPY senspace-web/scripts/validation/audit-plugin-render-budget.mjs ./scripts/validation/
+COPY senspace-web/scripts/test-config/plugin-render-budget.test.json ./scripts/test-config/
 COPY senspace-web/tsconfig.json ./
 RUN mkdir -p ../senspace/docker/plugin-builder \
     && yarn prepare:display-prebuilder

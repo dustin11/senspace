@@ -131,7 +131,7 @@ func TestMergeTerrainStates_PreservesBothClientEditsAndServerUpgrades(t *testing
 		"addressCounters":{"nextContinentSeq":2,"nextBuildingSeq":43},
 		"platforms":[{
 			"id":"p1","kind":"platform","continentCode":"C01","continentName":"童话大陆","materialId":"grass","transform":` + tfPlat + `,
-			"theme":{"id":"1","placement":{"center":[0,0],"scale":1},"groundPigment":{"pigmentTexture":"ground-storybook-pasture"},"waterwaysDataKey":"waterways"},
+			"theme":{"id":"1","placement":{"center":[0,0],"scale":1},"groundPigment":{"pigmentTexture":"ground-fairytale-pasture"},"waterwaysDataKey":"waterways"},
 			"heightField":{"version":2,"enabled":true,"baseHeight":0.006,"cellSize":0.5,"samplesPerChunk":64,"heightUnit":0.005,"zeroCode":32768,"chunks":[{"x":0,"z":0,"encoding":"constant","code":32868},{"x":1,"z":0,"encoding":"constant","code":32800}]}
 		}],
 		"objects":[
@@ -280,7 +280,7 @@ func TestMergeTerrainStates_PartialClientThemeAndCollidingBuildingCodes(t *testi
 		"addressCounters":{"nextContinentSeq":2,"nextBuildingSeq":2},
 		"platforms":[{
 			"id":"p1","kind":"platform","materialId":"grass","transform":` + tfPlat + `,
-			"theme":{"id":"1","placement":{"center":[0,0],"scale":1},"groundPigment":{"pigmentTexture":"ground-storybook-pasture"},"waterwaysDataKey":"waterways"},
+			"theme":{"id":"1","placement":{"center":[0,0],"scale":1},"groundPigment":{"pigmentTexture":"ground-fairytale-pasture"},"waterwaysDataKey":"waterways"},
 			"heightField":{"version":2,"enabled":false,"baseHeight":0.006,"cellSize":0.5,"samplesPerChunk":64,"heightUnit":0.005,"zeroCode":32768,"chunks":[]}
 		}],
 		"objects":[
@@ -458,7 +458,7 @@ func TestMergeTerrainStates_PreservesServerThemeRenameOverBareLegacyTheme(t *tes
 			Theme: &terrainPlatformTheme{
 				Id:               "1",
 				Placement:        &terrainValleyPlacement{Center: []float64{0, 0}, Scale: 1},
-				GroundPigment:    &terrainPlatformGroundPigment{PigmentTexture: "ground-storybook-pasture"},
+				GroundPigment:    &terrainPlatformGroundPigment{PigmentTexture: "ground-fairytale-pasture"},
 				WaterwaysDataKey: "waterways",
 			},
 			HeightField: terrainHeightField{

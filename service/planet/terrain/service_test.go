@@ -1,12 +1,17 @@
 package terrain
 
 import (
+	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
 	terrain_domain "senspace/domain/planet/terrain"
 	"senspace/pkg/bizerr"
+
+	"gorm.io/driver/mysql"
+	"gorm.io/gorm"
 )
 
 // 紧凑植株与普通物件使用同一身份引用，发布不能丢失编辑姿态或组合成员。
@@ -648,11 +653,96 @@ func TestMapHeightFieldDocumentToFenceSchema(t *testing.T) {
 	}
 }
 
+// 发布复用的展开结果必须与以后从数据库重新读出的地形相同，不能把 objects 置空的存储版当作响应。
+func TestTerrainPublicationMatchesReadback(t *testing.T) {
+	const source = `{"platforms":[],"objects":[{"id":"box1","kind":"object","presetId":"box","variantSeed":1,
+		"transform":{"position":[1,2,3],"rotation":[0,0,0],"scale":[1,1,1]}}]}`
+	for _, packed := range []bool{false, true} {
+		state, _, err := decodeSubmittedTerrainState(json.RawMessage(source))
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored, expanded, err := prepareTerrainPublication(&state, packed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row := terrain_domain.Document{SchemaVersion: currentSchemaVersion, ContentHash: "stored", StateJson: string(stored)}
+		saved, err := publishedTerrainResponse(row, expanded, packed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reloaded, err := ResponseWithObjects(mapDocument(row))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var expected, actual terrainState
+		if err := json.Unmarshal(reloaded.State, &expected); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(saved.State, &actual); err != nil {
+			t.Fatal(err)
+		}
+		if len(actual.Objects) != 1 || !reflect.DeepEqual(actual, expected) || saved.ContentHash != reloaded.ContentHash {
+			t.Fatalf("发布结果与重新读取不一致，压缩模式 %v", packed)
+		}
+	}
+}
+
+// 在不连接数据库的情况下验证锁查询只取元数据，写入仍携带完整地形，日志不展开大参数。
+func TestTerrainPublicationQueries(t *testing.T) {
+	db, err := gorm.Open(mysql.New(mysql.Config{SkipInitializeWithVersion: true}), &gorm.Config{
+		DryRun: true, DisableAutomaticPing: true, SkipDefaultTransaction: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+	var row terrain_domain.Document
+	read := lockTerrainMetadata(db, 1001, &row)
+	if read.Error != nil {
+		t.Fatal(read.Error)
+	}
+	query := read.Statement.SQL.String()
+	if strings.Contains(query, "state_json") || !strings.Contains(query, "content_hash") ||
+		!strings.Contains(query, "revision") || !strings.Contains(query, "created_at") || !strings.Contains(query, "FOR UPDATE") {
+		t.Fatalf("地形加锁查询不正确 %s", query)
+	}
+	row.PlanetId, row.StateJson = 1001, `{"platforms":[],"objects":[]}`
+	log := terrainWriteLogger{db.Logger}
+	write := db.Session(&gorm.Session{Logger: log}).Save(&row)
+	if write.Error != nil {
+		t.Fatal(write.Error)
+	}
+	sql, args := log.ParamsFilter(context.Background(), write.Statement.SQL.String(), write.Statement.Vars...)
+	if !strings.Contains(sql, "state_json") || len(args) != 0 || len(write.Statement.Vars) == 0 {
+		t.Fatalf("地形写入或日志过滤异常 %s", sql)
+	}
+}
+
+func TestRetiredBuildingFieldScan(t *testing.T) {
+	for _, value := range []string{
+		`{"objects":[{"presetId":"box"},{"presetId": "wall-window"}]}`,
+		`{"name":"白墙赤瓦小屋 · 新"}`,
+		`{"presetId":"fairytale-ridges"}`,
+	} {
+		if !hasRetiredBuildingData(json.RawMessage(value)) {
+			t.Fatalf("未检测出历史预设 %s", value)
+		}
+	}
+	if hasRetiredBuildingData(json.RawMessage(`{"name":"wall-window","presetId":"wall-window-new"}`)) {
+		t.Fatal("无关名称或预设前缀不应触发迁移")
+	}
+}
+
 // 确保地形发布只级联本次删除的平台，不影响仍存在的平台。
 func TestFindRemovedPlatformIds(t *testing.T) {
 	removed, err := findRemovedPlatformIds(
 		json.RawMessage(`{"platforms":[{"id":"p1"},{"id":"p2"}],"objects":[]}`),
-		json.RawMessage(`{"platforms":[{"id":"p2"},{"id":"p3"}],"objects":[]}`),
+		[]terrainPlatform{{Id: "p2"}, {Id: "p3"}},
 	)
 	if err != nil {
 		t.Fatalf("find removed platforms: %v", err)
@@ -672,8 +762,8 @@ func TestMapRetiredBuildingDocument(t *testing.T) {
 		{"id":"old-door","kind":"object","presetId":"house-door","interaction":{"hingeAngle":0.8},"variantSeed":1,"transform":` + transform + `},
 		{"id":"old-roof","kind":"object","presetId":"house-roof","variantSeed":1,"transform":` + transform + `},
 		{"id":"old-base","kind":"object","presetId":"box","variantSeed":1,"transform":` + transform + `},
-		{"id":"old-groves","kind":"object","presetId":"storybook-bank-groves","variantSeed":1,"transform":` + transform + `},
-		{"id":"old-stream","kind":"object","presetId":"storybook-stream","variantSeed":1,"transform":` + transform + `},
+		{"id":"old-groves","kind":"object","presetId":"fairytale-bank-groves","variantSeed":1,"transform":` + transform + `},
+		{"id":"old-stream","kind":"object","presetId":"fairytale-stream","variantSeed":1,"transform":` + transform + `},
 		{"id":"arch","kind":"object","presetId":"arch","variantSeed":1,"transform":` + transform + `},
 		{"id":"cypress","kind":"object","presetId":"cypress","variantSeed":1,"transform":` + transform + `,
 			"surfaceAttachment":{"kind":"simple","hostObjectId":"old-base","localTransform":` + transform + `}}
@@ -682,7 +772,7 @@ func TestMapRetiredBuildingDocument(t *testing.T) {
 		{"id":"custom","kind":"assembly","name":"模块房屋","memberIds":["arch","old-groves","cypress","old-stream"],"transform":` + transform + `}
 	],"prefabs":[{"id":"mixed","kind":"prefab","name":"自建围廊","parts":[
 		{"presetId":"pavilion-column","variantSeed":1,"transform":` + transform + `},
-		{"presetId":"storybook-stream","variantSeed":1,"transform":` + transform + `},
+		{"presetId":"fairytale-stream","variantSeed":1,"transform":` + transform + `},
 		{"presetId":"arch","variantSeed":1,"transform":` + transform + `},
 		{"presetId":"cypress","variantSeed":1,"transform":` + transform + `,"surfaceHostPartIndex":2,"surfaceLocalTransform":` + transform + `}
 	]}]}`

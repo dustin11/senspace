@@ -49,13 +49,13 @@ func TestTerrainAssetAPI_PublicFileAccelAndAuthenticatedUpload(t *testing.T) {
 			Page:     1,
 			PageSize: 24,
 			Assets: []terrain_service.AssetResponse{{
-				Id:          "dyn-model:desert-tent",
+				Id:          "g:dm:desert-tent",
 				Kind:        "model",
 				Name:        "沙漠帐篷",
 				Format:      "glb",
 				MimeType:    "model/gltf-binary",
 				ContentHash: "hash1234",
-				FileUrl:     "/api/v1/terrain-assets/dyn-model:desert-tent/file?v=hash1234",
+				FileUrl:     "/api/v1/terrain-assets/g:dm:desert-tent/file?v=hash1234",
 			}},
 		}, nil
 	}
@@ -72,7 +72,7 @@ func TestTerrainAssetAPI_PublicFileAccelAndAuthenticatedUpload(t *testing.T) {
 			AssetId:        id,
 			ContentHash:    "hash1234",
 			MimeType:       "model/gltf-binary",
-			ETag:           `"terrain-asset-dyn-model:desert-tent-r1-hash1234"`,
+			ETag:           `"terrain-asset-g:dm:desert-tent-r1-hash1234"`,
 			CacheControl:   "public, max-age=31536000, immutable",
 			InternalPrefix: "/_internal/terrain-assets/",
 			RelURLPath:     "model/desert-tent/desert-tent-r1-hash1234.glb",
@@ -83,7 +83,7 @@ func TestTerrainAssetAPI_PublicFileAccelAndAuthenticatedUpload(t *testing.T) {
 	saveTerrainAsset = func(req terrain_service.SaveAssetRequest, user *security.JwtUser) (*terrain_service.AssetResponse, error) {
 		uploadedReq = req
 		return &terrain_service.AssetResponse{
-			Id:       "dyn-model:desert-tent",
+			Id:       "g:dm:desert-tent",
 			Kind:     req.Kind,
 			Name:     req.Name,
 			Revision: 1,
@@ -103,7 +103,7 @@ func TestTerrainAssetAPI_PublicFileAccelAndAuthenticatedUpload(t *testing.T) {
 	authed.DELETE("/:id", contextx.WithAppContext(DeleteAsset))
 
 	t.Run("public file uses X-Accel-Redirect behind Nginx", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/terrain-assets/dyn-model:desert-tent/file?v=hash1234", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/terrain-assets/g:dm:desert-tent/file?v=hash1234", nil)
 		req.Header.Set(snapshot.AccelHeader, "1")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
@@ -120,8 +120,8 @@ func TestTerrainAssetAPI_PublicFileAccelAndAuthenticatedUpload(t *testing.T) {
 	})
 
 	t.Run("public file returns 304 on matching ETag", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/terrain-assets/dyn-model:desert-tent/file?v=hash1234", nil)
-		req.Header.Set("If-None-Match", `"terrain-asset-dyn-model:desert-tent-r1-hash1234"`)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/terrain-assets/g:dm:desert-tent/file?v=hash1234", nil)
+		req.Header.Set("If-None-Match", `"terrain-asset-g:dm:desert-tent-r1-hash1234"`)
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 		if rec.Code != http.StatusNotModified {
@@ -154,7 +154,7 @@ func TestTerrainAssetAPI_PublicFileAccelAndAuthenticatedUpload(t *testing.T) {
 		var env struct {
 			Data terrain_service.AssetResponse `json:"data"`
 		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil || env.Data.Id != "dyn-model:desert-tent" {
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil || env.Data.Id != "g:dm:desert-tent" {
 			t.Fatalf("unexpected response body: %s", rec.Body.String())
 		}
 	})
@@ -352,7 +352,7 @@ func TestTerrainAssetAPI_PrivateCacheHeadersAndHeadSupport(t *testing.T) {
 	router.HEAD("/api/v1/terrain-continents/:id/files/*filepath", GetContinentFile)
 
 	// 匿名请求公共目录返回 public + Vary: Cookie；登录态一律返回 private, no-store 防缓存串号。
-	for _, path := range []string{"/api/v1/terrain-assets", "/api/v1/terrain-assets/catalog", "/api/v1/terrain-assets/dyn-model:rock"} {
+	for _, path := range []string{"/api/v1/terrain-assets", "/api/v1/terrain-assets/catalog", "/api/v1/terrain-assets/g:dm:rock"} {
 		anonReq := httptest.NewRequest(http.MethodGet, path, nil)
 		anonReq.Header.Set("Accept", "application/json")
 		anonRec := httptest.NewRecorder()

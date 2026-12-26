@@ -30,15 +30,21 @@ type ContinentInteractionAnchor struct {
 	LocalPosition [3]float64 `json:"localPosition"`
 }
 
-// AnimalBinding 的 a 表示动物，bh 表示行为。RigKey 和 SoundKey 是本包 data 字典中的本地名。
+// AnimalBinding 的 a 表示动物，bh 表示行为。RigKey、SoundKey 和 PathDataKey 均按驱动能力可选，指向本包 data 字典中的本地名。
 type AnimalBinding struct {
 	Id                     string            `json:"id"`
 	BehaviorId             string            `json:"behaviorId"`
 	Driver                 string            `json:"driver"`
-	RigKey                 string            `json:"rigKey"`
-	SoundKey               string            `json:"soundKey"`
+	DisplayName            string            `json:"displayName,omitempty"`
+	RigKey                 string            `json:"rigKey,omitempty"`
+	SoundKey               string            `json:"soundKey,omitempty"`
+	PathDataKey            string            `json:"pathDataKey,omitempty"`
+	Pettable               *bool             `json:"pettable,omitempty"`
+	ActivateDistance       *float64          `json:"activateDistance,omitempty"`
+	DeactivateDistance     *float64          `json:"deactivateDistance,omitempty"`
+	FullRateDistance       *float64          `json:"fullRateDistance,omitempty"`
 	LegacyStorageKeyPrefix string            `json:"legacyStorageKeyPrefix,omitempty"`
-	Habitat                map[string]string `json:"habitat"`
+	Habitat                map[string]string `json:"habitat,omitempty"`
 }
 type ModelDoorway struct {
 	Suffix       string     `json:"suffix"`
@@ -65,6 +71,7 @@ type ContinentKitItemManifest struct {
 	DataKey                string                                `json:"dataKey,omitempty"`
 	DisableBatching        bool                                  `json:"disableBatching,omitempty"`
 	CustomShader           string                                `json:"customShader,omitempty"`
+	CustomShaderParams     map[string]any                        `json:"customShaderParams,omitempty"`
 	WindFoliage            bool                                  `json:"windFoliage,omitempty"`
 	SmallDrivingClutter    bool                                  `json:"smallDrivingClutter,omitempty"`
 	IndoorPlant            bool                                  `json:"indoorPlant,omitempty"`

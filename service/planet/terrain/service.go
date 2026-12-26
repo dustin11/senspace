@@ -173,7 +173,10 @@ type terrainPlatform struct {
 	MaterialId    string                `json:"materialId"`
 	Transform     terrainTransform      `json:"transform"`
 	HeightField   terrainHeightField    `json:"heightField"`
-	Fence         *terrainFence         `json:"fence,omitempty"`
+	// 沿平台外边界闭环铺设的可选围栏。
+	Fence *terrainFence `json:"fence,omitempty"`
+	// 平台级通用 NPC 布置列表（仅引用全局外观 g:m:*）。
+	NpcPlacements []terrainPlatformNpcPlacement `json:"npcPlacements,omitempty"`
 	// 非破坏式山地定义。
 	Mountains []terrainMountain `json:"mountains,omitempty"`
 	// 正式道路通行截面，首载先恢复洞形，再由道路源校准。
@@ -873,6 +876,9 @@ func normalizeTerrainState(envelope *terrainState) (json.RawMessage, error) {
 			return nil, err
 		}
 		if err := validateFence(platform.Fence); err != nil {
+			return nil, err
+		}
+		if err := validateTerrainPlatformNpcPlacements(platform.NpcPlacements); err != nil {
 			return nil, err
 		}
 		platformIds[platform.Id] = struct{}{}

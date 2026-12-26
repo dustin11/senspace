@@ -87,7 +87,11 @@ func ValidateOfficialPack(root string) (terrain.Continent, error) {
 			Items  map[string]struct {
 				Id, TextureSetId, DataKey string
 				PartTextureSetIds         map[string]string
-				Animal                    *struct{ Id, BehaviorId, Driver, RigKey, SoundKey string }
+				Animal                    *struct {
+					Id, BehaviorId, Driver, DisplayName, RigKey, SoundKey, PathDataKey string
+					Pettable                                                           *bool
+					ActivateDistance, DeactivateDistance, FullRateDistance             *float64
+				}
 			}
 			Lods, LodHashes []string
 		}
@@ -219,8 +223,17 @@ func ValidateOfficialPack(root string) (terrain.Continent, error) {
 				return row, fmt.Errorf("缺少构件数据 %q", name)
 			}
 			if a := item.Animal; a != nil {
-				if a.Driver == "" || manifest.Data[a.RigKey].Id == "" || manifest.Data[a.SoundKey].Id == "" {
-					return row, fmt.Errorf("动物声明不完整 %q", name)
+				if a.Driver == "" {
+					return row, fmt.Errorf("动物声明缺少驱动 %q", name)
+				}
+				if a.RigKey != "" && manifest.Data[a.RigKey].Id == "" {
+					return row, fmt.Errorf("动物骨骼资源缺失 %q", name)
+				}
+				if a.SoundKey != "" && manifest.Data[a.SoundKey].Id == "" {
+					return row, fmt.Errorf("动物声音资源缺失 %q", name)
+				}
+				if a.PathDataKey != "" && manifest.Data[a.PathDataKey].Id == "" {
+					return row, fmt.Errorf("动物路径资源缺失 %q", name)
 				}
 				for kind, ref := range map[string]string{"animal": a.Id, "behavior": a.BehaviorId} {
 					if owner, k, _, ok := assetkey.ParseContinent(ref); !ok || owner != cid || k != kind {
